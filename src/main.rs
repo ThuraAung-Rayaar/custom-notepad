@@ -30,23 +30,37 @@ impl Notepad {
     fn new_tab(&mut self) { self.docs.push(Document::new()); self.active = self.docs.len() - 1; }
     fn open(&mut self) {
         if let Some(path) = rfd::FileDialog::new().pick_file() {
-            if let Ok(text) = fs::read_to_string(&path) {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_owned();
-                self.docs.push(Document { title: name, text: text.clone(), path: Some(path), saved_text: text });
-                self.active = self.docs.len() - 1;
+            match fs::read_to_string(&path) {
+                Ok(text) => {
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_owned();
+                    self.docs.push(Document { title: name, text: text.clone(), path: Some(path), saved_text: text });
+                    self.active = self.docs.len() - 1;
+                    self.status = "File opened".into();
+                }
+                Err(error) => self.status = format!("Could not open file: {error}"),
             }
         }
     }
     fn save(&mut self, save_as: bool) {
         let doc = &mut self.docs[self.active];
         let path = if save_as || doc.path.is_none() { rfd::FileDialog::new().set_file_name(&doc.title).save_file() } else { doc.path.clone() };
-        if let Some(path) = path { if fs::write(&path, &doc.text).is_ok() {
-            doc.title = path.file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_owned();
-            doc.path = Some(path); doc.saved_text = doc.text.clone();
-        }}
+        if let Some(path) = path {
+            match fs::write(&path, &doc.text) {
+                Ok(()) => {
+                    doc.title = path.file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_owned();
+                    doc.path = Some(path);
+                    doc.saved_text = doc.text.clone();
+                    self.status = "File saved".into();
+                }
+                Err(error) => self.status = format!("Could not save file: {error}"),
+            }
+        }
     }
     fn close_active(&mut self) {
-        if self.docs[self.active].dirty() { return; }
+        if self.docs[self.active].dirty() {
+            self.status = "Tab has unsaved changes; save it before closing".into();
+            return;
+        }
         if self.docs.len() == 1 { self.docs[0] = Document::new(); }
         else { self.docs.remove(self.active); self.active = self.active.min(self.docs.len()-1); }
     }
@@ -59,11 +73,11 @@ impl eframe::App for Notepad {
         if ctrl && ctx.input(|i| i.key_pressed(Key::O)) { self.open(); }
         if ctrl && ctx.input(|i| i.key_pressed(Key::S)) { self.save(false); }
         if ctrl && ctx.input(|i| i.key_pressed(Key::W)) { self.close_active(); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::Equals)) { self.zoom = (self.zoom + .1).min(2.0); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::Minus)) { self.zoom = (self.zoom - .1).max(.6); }
+        if ctrl && ctx.input(|i| i.key_pressed(Key::Equals)) { self.zoom = (self.zoom + 0.1).min(2.0); }
+        if ctrl && ctx.input(|i| i.key_pressed(Key::Minus)) { self.zoom = (self.zoom - 0.1).max(0.6); }
         if ctrl && ctx.input(|i| i.key_pressed(Key::Num0)) { self.zoom = 1.0; }
 
-        egui::TopBottomPanel::top("tabs").exact_height(42.0).frame(egui::Frame::new().fill(BAR)).show(ctx, |ui| {
+        egui::TopBottomPanel::top("tabs").exact_height(42.0).frame(egui::Frame::default().fill(BAR)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new("▤").color(Color32::from_rgb(80,190,220)).size(20.0));
                 ui.separator();
@@ -72,7 +86,15 @@ impl eframe::App for Notepad {
                     let label = format!("{}{}", doc.title, if doc.dirty() { " •" } else { "  ×" });
                     let response = ui.selectable_label(idx == self.active, RichText::new(label).size(13.0));
                     if response.clicked() { self.active = idx; }
-                    if response.middle_clicked() && self.docs.len() > 1 { self.docs.remove(idx); self.active = self.active.min(self.docs.len()-1); break; }
+                    if response.middle_clicked() && self.docs.len() > 1 {
+                        if self.docs[idx].dirty() {
+                            self.status = "Tab has unsaved changes; save it before closing".into();
+                        } else {
+                            self.docs.remove(idx);
+                            self.active = self.active.min(self.docs.len()-1);
+                        }
+                        break;
+                    }
                 }
                 if ui.button("＋").on_hover_text("New tab (Ctrl+N)").clicked() { self.new_tab(); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -82,7 +104,7 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::TopBottomPanel::top("ribbon").exact_height(40.0).frame(egui::Frame::new().fill(Color32::from_rgb(43,43,43))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("ribbon").exact_height(40.0).frame(egui::Frame::default().fill(Color32::from_rgb(43,43,43))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New tab       Ctrl+N").clicked() { self.new_tab(); ui.close_menu(); }
@@ -92,12 +114,11 @@ impl eframe::App for Notepad {
                     if ui.button("Close tab      Ctrl+W").clicked() { self.close_active(); ui.close_menu(); }
                 });
                 ui.menu_button("Edit", |ui| {
-                    ui.label("Standard text editing shortcuts are available in the editor.");
-                    if ui.button("Select all     Ctrl+A").clicked() { ctx.memory_mut(|m| m.request_focus(egui::Id::new("editor"))); ui.close_menu(); }
+                    ui.label("Use the standard Ctrl+A, Ctrl+C, Ctrl+X, and Ctrl+V shortcuts in the editor.");
                 });
                 ui.menu_button("View", |ui| {
-                    if ui.button("Zoom in       Ctrl+=").clicked() { self.zoom = (self.zoom + .1).min(2.0); }
-                    if ui.button("Zoom out      Ctrl+-").clicked() { self.zoom = (self.zoom - .1).max(.6); }
+                    if ui.button("Zoom in       Ctrl+=").clicked() { self.zoom = (self.zoom + 0.1).min(2.0); }
+                    if ui.button("Zoom out      Ctrl+-").clicked() { self.zoom = (self.zoom - 0.1).max(0.6); }
                     if ui.button("Reset zoom    Ctrl+0").clicked() { self.zoom = 1.0; }
                 });
                 ui.add_space(28.0);
@@ -113,16 +134,14 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::TopBottomPanel::bottom("status").exact_height(31.0).frame(egui::Frame::new().fill(BAR)).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("status").exact_height(31.0).frame(egui::Frame::default().fill(BAR)).show(ctx, |ui| {
             let doc = &self.docs[self.active];
-            let cursor = ctx.input(|i| i.pointer.hover_pos());
-            let _ = cursor;
             let chars = doc.text.chars().count();
             let line_count = doc.text.lines().count().max(1);
-            let col = doc.text.rsplit('\n').next().unwrap_or("").chars().count() + 1;
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(format!("Ln {line_count}, Col {col}")).color(FG)); ui.separator();
+                ui.label(RichText::new(format!("{line_count} lines")).color(FG)); ui.separator();
                 ui.label(RichText::new(format!("{chars} characters")).color(FG));
+                if !self.status.is_empty() { ui.separator(); ui.label(RichText::new(&self.status).color(FG)); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new("UTF-8").color(FG)); ui.separator();
                     ui.label(RichText::new("Windows (CRLF)").color(FG)); ui.separator();
@@ -131,7 +150,7 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin { left: 15, right: 15, top: 7, bottom: 5 })).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::default().fill(BG).inner_margin(egui::Margin { left: 15, right: 15, top: 7, bottom: 5 })).show(ctx, |ui| {
             let doc = &mut self.docs[self.active];
             let font = FontId::monospace(16.0 * self.zoom);
             let out = ui.add_sized(ui.available_size(), TextEdit::multiline(&mut doc.text).id(egui::Id::new("editor")).font(font).desired_width(f32::INFINITY).frame(false).text_color(FG).hint_text(""));
