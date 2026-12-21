@@ -295,7 +295,9 @@ mod win32 {
     #[link(name="user32")] extern "system" {fn IsZoomed(hwnd:HWND)->BOOL;}
 
     pub fn run(){unsafe{
-        startup_trace("Process entered win32::run");
+        let entry_message=wide("ENTRY CHECK: Custom Notepad.exe has started and reached Rust main(). Click OK to continue launching the application window.");
+        MessageBoxW(null_mut(),entry_message.as_ptr(),wide("Custom Notepad — Entry Check").as_ptr(),0x40);
+        startup_trace("Process entered win32::run; entry-check dialog was acknowledged");
         SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
         let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};if RegisterClassW(&wc)==0{let e=GetLastError();let message=wide(&format!("Could not register the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}
         let no_seed=std::env::args().any(|a|a=="--no-seed-tabs");let tabs=if no_seed{vec![Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false}]}else{initial_docs()};let active=tabs.len()-1;
