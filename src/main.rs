@@ -18,29 +18,29 @@ fn draw_glyph(painter: &egui::Painter, rect: egui::Rect, glyph: Glyph, c: Color3
         Glyph::App => {
             let page = egui::Rect::from_center_size(center, Vec2::new(r*1.35, r*1.6));
             painter.rect_stroke(page, 2.0, Stroke::new(1.3, ACCENT));
-            for y in [-0.35, 0.0, 0.35] { line(Pos2::new(center.x-r*.35, center.y+r*y), Pos2::new(center.x+r*.35, center.y+r*y)); }
+            for y in [-0.35, 0.0, 0.35] { line(Pos2::new(center.x-r*0.35, center.y+r*y), Pos2::new(center.x+r*0.35, center.y+r*y)); }
         }
         Glyph::Left | Glyph::Right => {
             let direction = if matches!(glyph, Glyph::Left) { -1.0 } else { 1.0 };
-            line(Pos2::new(center.x+direction*r*.5, center.y-r*.65), Pos2::new(center.x-direction*r*.35, center.y));
-            line(Pos2::new(center.x-direction*r*.35, center.y), Pos2::new(center.x+direction*r*.5, center.y+r*.65));
+            line(Pos2::new(center.x+direction*r*0.5, center.y-r*0.65), Pos2::new(center.x-direction*r*0.35, center.y));
+            line(Pos2::new(center.x-direction*r*0.35, center.y), Pos2::new(center.x+direction*r*0.5, center.y+r*0.65));
         }
-        Glyph::Plus => { line(Pos2::new(center.x-r*.7,center.y),Pos2::new(center.x+r*.7,center.y)); line(Pos2::new(center.x,center.y-r*.7),Pos2::new(center.x,center.y+r*.7)); }
-        Glyph::Close => { line(Pos2::new(center.x-r*.55,center.y-r*.55),Pos2::new(center.x+r*.55,center.y+r*.55)); line(Pos2::new(center.x+r*.55,center.y-r*.55),Pos2::new(center.x-r*.55,center.y+r*.55)); }
-        Glyph::Dot => { painter.circle_filled(center, r*.20, c); }
-        Glyph::Minimize => line(Pos2::new(center.x-r*.65,center.y+r*.3),Pos2::new(center.x+r*.65,center.y+r*.3)),
+        Glyph::Plus => { line(Pos2::new(center.x-r*0.7,center.y),Pos2::new(center.x+r*0.7,center.y)); line(Pos2::new(center.x,center.y-r*0.7),Pos2::new(center.x,center.y+r*0.7)); }
+        Glyph::Close => { line(Pos2::new(center.x-r*0.55,center.y-r*0.55),Pos2::new(center.x+r*0.55,center.y+r*0.55)); line(Pos2::new(center.x+r*0.55,center.y-r*0.55),Pos2::new(center.x-r*0.55,center.y+r*0.55)); }
+        Glyph::Dot => { painter.circle_filled(center, r*0.20, c); }
+        Glyph::Minimize => line(Pos2::new(center.x-r*0.65,center.y+r*0.3),Pos2::new(center.x+r*0.65,center.y+r*0.3)),
         Glyph::Maximize => { painter.rect_stroke(egui::Rect::from_center_size(center,Vec2::splat(r*1.25)),1.0,s); }
-        Glyph::Restore => { painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*.45,center.y-r*.45),Vec2::splat(r)),1.0,s); painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*.1,center.y-r*.1),Vec2::splat(r)),1.0,s); }
-        Glyph::List => { for y in [-.55,0.0,.55] { painter.circle_filled(Pos2::new(center.x-r*.65,center.y+r*y),1.2,c); line(Pos2::new(center.x-r*.35,center.y+r*y),Pos2::new(center.x+r*.65,center.y+r*y)); } }
-        Glyph::Link => { painter.circle_stroke(Pos2::new(center.x-r*.27,center.y),r*.44,s); painter.circle_stroke(Pos2::new(center.x+r*.27,center.y),r*.44,s); line(Pos2::new(center.x-r*.23,center.y),Pos2::new(center.x+r*.23,center.y)); }
+        Glyph::Restore => { painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*0.45,center.y-r*0.45),Vec2::splat(r)),1.0,s); painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*0.1,center.y-r*0.1),Vec2::splat(r)),1.0,s); }
+        Glyph::List => { for y in [-0.55,0.0,0.55] { painter.circle_filled(Pos2::new(center.x-r*0.65,center.y+r*y),1.2,c); line(Pos2::new(center.x-r*0.35,center.y+r*y),Pos2::new(center.x+r*0.65,center.y+r*y)); } }
+        Glyph::Link => { painter.circle_stroke(Pos2::new(center.x-r*0.27,center.y),r*0.44,s); painter.circle_stroke(Pos2::new(center.x+r*0.27,center.y),r*0.44,s); line(Pos2::new(center.x-r*0.23,center.y),Pos2::new(center.x+r*0.23,center.y)); }
         Glyph::Table => { for i in 0..4 { let t = -r + 2.0*r*i as f32/3.0; line(Pos2::new(center.x-r,center.y+t),Pos2::new(center.x+r,center.y+t)); line(Pos2::new(center.x+t,center.y-r),Pos2::new(center.x+t,center.y+r)); } }
-        Glyph::Clear => { painter.text(Pos2::new(rect.left()+r*.1,center.y),egui::Align2::LEFT_CENTER,"A",FontId::proportional(r*1.1),c); painter.text(Pos2::new(rect.left()+r*.85,center.y),egui::Align2::LEFT_CENTER,"b",FontId::proportional(r*.9),c); line(Pos2::new(center.x-r*.75,center.y+r*.75),Pos2::new(center.x+r*.75,center.y-r*.75)); }
-        Glyph::Sparkle => { let a=Pos2::new(center.x,center.y-r*.8); let b=Pos2::new(center.x,center.y+r*.8); let d=Pos2::new(center.x-r*.8,center.y); let e=Pos2::new(center.x+r*.8,center.y); line(a,b);line(d,e);line(Pos2::new(center.x+r*.55,center.y+r*.5),Pos2::new(center.x+r*.9,center.y+r*.85)); }
-        Glyph::Megaphone => { let a=Pos2::new(center.x-r*.55,center.y-r*.25); let b=Pos2::new(center.x+r*.15,center.y-r*.55); let d=Pos2::new(center.x+r*.15,center.y+r*.55); let e=Pos2::new(center.x-r*.55,center.y+r*.25); line(a,b);line(b,d);line(d,e);line(e,a);line(Pos2::new(center.x-r*.55,center.y),Pos2::new(center.x-r*.85,center.y));line(Pos2::new(center.x-r*.3,center.y+r*.35),Pos2::new(center.x-r*.1,center.y+r*.8)); }
-        Glyph::Person => { painter.circle_stroke(Pos2::new(center.x,center.y-r*.35),r*.28,s); let points=(0..=12).map(|i| { let a=std::f32::consts::PI+std::f32::consts::PI*i as f32/12.0; Pos2::new(center.x+a.cos()*r*.72,center.y+a.sin()*r*.72) }).collect::<Vec<_>>(); painter.add(egui::Shape::line(points,s)); }
-        Glyph::Gear => { painter.circle_stroke(center,r*.52,s); painter.circle_stroke(center,r*.2,s); for i in 0..8 { let a=std::f32::consts::TAU*i as f32/8.0; line(Pos2::new(center.x+a.cos()*r*.62,center.y+a.sin()*r*.62),Pos2::new(center.x+a.cos()*r*.88,center.y+a.sin()*r*.88)); } }
-        Glyph::Down => { line(Pos2::new(center.x-r*.5,center.y-r*.2),center+Vec2::new(0.0,r*.3)); line(center+Vec2::new(0.0,r*.3),Pos2::new(center.x+r*.5,center.y-r*.2)); }
-        Glyph::Check => { line(Pos2::new(center.x-r*.7,center.y),Pos2::new(center.x-r*.2,center.y+r*.5)); line(Pos2::new(center.x-r*.2,center.y+r*.5),Pos2::new(center.x+r*.75,center.y-r*.55)); }
+        Glyph::Clear => { painter.text(Pos2::new(rect.left()+r*0.1,center.y),egui::Align2::LEFT_CENTER,"A",FontId::proportional(r*1.1),c); painter.text(Pos2::new(rect.left()+r*0.85,center.y),egui::Align2::LEFT_CENTER,"b",FontId::proportional(r*0.9),c); line(Pos2::new(center.x-r*0.75,center.y+r*0.75),Pos2::new(center.x+r*0.75,center.y-r*0.75)); }
+        Glyph::Sparkle => { let a=Pos2::new(center.x,center.y-r*0.8); let b=Pos2::new(center.x,center.y+r*0.8); let d=Pos2::new(center.x-r*0.8,center.y); let e=Pos2::new(center.x+r*0.8,center.y); line(a,b);line(d,e);line(Pos2::new(center.x+r*0.55,center.y+r*0.5),Pos2::new(center.x+r*0.9,center.y+r*0.85)); }
+        Glyph::Megaphone => { let a=Pos2::new(center.x-r*0.55,center.y-r*0.25); let b=Pos2::new(center.x+r*0.15,center.y-r*0.55); let d=Pos2::new(center.x+r*0.15,center.y+r*0.55); let e=Pos2::new(center.x-r*0.55,center.y+r*0.25); line(a,b);line(b,d);line(d,e);line(e,a);line(Pos2::new(center.x-r*0.55,center.y),Pos2::new(center.x-r*0.85,center.y));line(Pos2::new(center.x-r*0.3,center.y+r*0.35),Pos2::new(center.x-r*0.1,center.y+r*0.8)); }
+        Glyph::Person => { painter.circle_stroke(Pos2::new(center.x,center.y-r*0.35),r*0.28,s); let points=(0..=12).map(|i| { let a=std::f32::consts::PI+std::f32::consts::PI*i as f32/12.0; Pos2::new(center.x+a.cos()*r*0.72,center.y+a.sin()*r*0.72) }).collect::<Vec<_>>(); painter.add(egui::Shape::line(points,s)); }
+        Glyph::Gear => { painter.circle_stroke(center,r*0.52,s); painter.circle_stroke(center,r*0.2,s); for i in 0..8 { let a=std::f32::consts::TAU*i as f32/8.0; line(Pos2::new(center.x+a.cos()*r*0.62,center.y+a.sin()*r*0.62),Pos2::new(center.x+a.cos()*r*0.88,center.y+a.sin()*r*0.88)); } }
+        Glyph::Down => { line(Pos2::new(center.x-r*0.5,center.y-r*0.2),center+Vec2::new(0.0,r*0.3)); line(center+Vec2::new(0.0,r*0.3),Pos2::new(center.x+r*0.5,center.y-r*0.2)); }
+        Glyph::Check => { line(Pos2::new(center.x-r*0.7,center.y),Pos2::new(center.x-r*0.2,center.y+r*0.5)); line(Pos2::new(center.x-r*0.2,center.y+r*0.5),Pos2::new(center.x+r*0.75,center.y-r*0.55)); }
     }
 }
 
