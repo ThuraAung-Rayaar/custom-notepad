@@ -223,13 +223,13 @@ mod win32 {
                 if editor.is_null(){editor=CreateWindowExW(0,wide("EDIT").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());}
                 if editor.is_null(){startup_trace("Both RichEdit50W and EDIT control creation failed");return -1;}
                 startup_trace(if rich_edit_module.is_null(){"Created fallback EDIT control"}else{"Created RichEdit50W control"});
-                if !rich_edit_module.is_null(){SendMessageW(editor,EM_SETTARGETDEVICE,0,0);SendMessageW(editor,EM_SETBKGNDCOLOR,0,COLOR_EDIT_BG as isize);}
-                let face=wide("Consolas");let font=CreateFontW(-15,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());SendMessageW(editor,WM_SETFONT,font as usize,1);
-                let old_proc=SetWindowLongPtrW(editor,GWLP_WNDPROC,editor_proc as *const () as isize);
-                if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.old_edit_proc=old_proc;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
-                let dark: i32=1;DwmSetWindowAttribute(hwnd,20,&dark as *const _ as *const c_void,size_of::<i32>() as u32);
+                startup_trace("Applying RichEdit target device and background");if !rich_edit_module.is_null(){SendMessageW(editor,EM_SETTARGETDEVICE,0,0);SendMessageW(editor,EM_SETBKGNDCOLOR,0,COLOR_EDIT_BG as isize);}
+                startup_trace("Creating and assigning editor font");let face=wide("Consolas");let font=CreateFontW(-15,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());SendMessageW(editor,WM_SETFONT,font as usize,1);
+                startup_trace("Installing editor message subclass");let old_proc=SetWindowLongPtrW(editor,GWLP_WNDPROC,editor_proc as *const () as isize);
+                startup_trace("Recording editor handles");if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.old_edit_proc=old_proc;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
+                startup_trace("Applying DWM attributes");let dark: i32=1;DwmSetWindowAttribute(hwnd,20,&dark as *const _ as *const c_void,size_of::<i32>() as u32);
                 let rounded: i32=2;DwmSetWindowAttribute(hwnd,33,&rounded as *const _ as *const c_void,size_of::<i32>() as u32);
-                layout(hwnd);0
+                startup_trace("Laying out initial window");layout(hwnd);startup_trace("WM_CREATE completed");0
             }
             WM_SIZE=>{layout(hwnd);InvalidateRect(hwnd,null(),1);0}
             WM_PAINT=>{paint(hwnd);0}
