@@ -1,387 +1,240 @@
-use eframe::egui::{self, Color32, FontId, Key, Pos2, RichText, Sense, Stroke, TextEdit, Vec2};
-use std::{fs, path::PathBuf};
+#![cfg_attr(windows, windows_subsystem = "windows")]
+#![allow(non_snake_case, dead_code, static_mut_refs)]
 
-const BG: Color32 = Color32::from_rgb(39, 39, 39);
-const BAR: Color32 = Color32::from_rgb(31, 31, 31);
-const FG: Color32 = Color32::from_rgb(210, 210, 210);
-const ACCENT: Color32 = Color32::from_rgb(90, 190, 220);
+use std::{ffi::c_void, fs, mem::size_of, path::PathBuf, ptr::{null, null_mut}};
+#[cfg(windows)]
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 
-#[derive(Clone, Copy)]
-enum Glyph { App, Left, Right, Plus, Close, Dot, Minimize, Maximize, Restore, List, Link, Table, Clear, Sparkle, Megaphone, Person, Gear, Down, Check }
+#[cfg(not(windows))]
+fn main() { eprintln!("Custom Notepad currently targets Windows 11."); }
 
-fn draw_glyph(painter: &egui::Painter, rect: egui::Rect, glyph: Glyph, c: Color32) {
-    let s = Stroke::new(1.35, c);
-    let center = rect.center();
-    let r = rect.width().min(rect.height()) * 0.28;
-    let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], s);
-    match glyph {
-        Glyph::App => {
-            let page = egui::Rect::from_center_size(center, Vec2::new(r*1.35, r*1.6));
-            painter.rect_stroke(page, 2.0, Stroke::new(1.3, ACCENT));
-            for y in [-0.35, 0.0, 0.35] { line(Pos2::new(center.x-r*0.35, center.y+r*y), Pos2::new(center.x+r*0.35, center.y+r*y)); }
-        }
-        Glyph::Left | Glyph::Right => {
-            let direction = if matches!(glyph, Glyph::Left) { -1.0 } else { 1.0 };
-            line(Pos2::new(center.x+direction*r*0.5, center.y-r*0.65), Pos2::new(center.x-direction*r*0.35, center.y));
-            line(Pos2::new(center.x-direction*r*0.35, center.y), Pos2::new(center.x+direction*r*0.5, center.y+r*0.65));
-        }
-        Glyph::Plus => { line(Pos2::new(center.x-r*0.7,center.y),Pos2::new(center.x+r*0.7,center.y)); line(Pos2::new(center.x,center.y-r*0.7),Pos2::new(center.x,center.y+r*0.7)); }
-        Glyph::Close => { line(Pos2::new(center.x-r*0.55,center.y-r*0.55),Pos2::new(center.x+r*0.55,center.y+r*0.55)); line(Pos2::new(center.x+r*0.55,center.y-r*0.55),Pos2::new(center.x-r*0.55,center.y+r*0.55)); }
-        Glyph::Dot => { painter.circle_filled(center, r*0.20, c); }
-        Glyph::Minimize => { line(Pos2::new(center.x-r*0.65,center.y+r*0.3),Pos2::new(center.x+r*0.65,center.y+r*0.3)); },
-        Glyph::Maximize => { painter.rect_stroke(egui::Rect::from_center_size(center,Vec2::splat(r*1.25)),1.0,s); }
-        Glyph::Restore => { painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*0.45,center.y-r*0.45),Vec2::splat(r)),1.0,s); painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*0.1,center.y-r*0.1),Vec2::splat(r)),1.0,s); }
-        Glyph::List => { for y in [-0.55,0.0,0.55] { painter.circle_filled(Pos2::new(center.x-r*0.65,center.y+r*y),1.2,c); line(Pos2::new(center.x-r*0.35,center.y+r*y),Pos2::new(center.x+r*0.65,center.y+r*y)); } }
-        Glyph::Link => { painter.circle_stroke(Pos2::new(center.x-r*0.27,center.y),r*0.44,s); painter.circle_stroke(Pos2::new(center.x+r*0.27,center.y),r*0.44,s); line(Pos2::new(center.x-r*0.23,center.y),Pos2::new(center.x+r*0.23,center.y)); }
-        Glyph::Table => { for i in 0..4 { let t = -r + 2.0*r*i as f32/3.0; line(Pos2::new(center.x-r,center.y+t),Pos2::new(center.x+r,center.y+t)); line(Pos2::new(center.x+t,center.y-r),Pos2::new(center.x+t,center.y+r)); } }
-        Glyph::Clear => { painter.text(Pos2::new(rect.left()+r*0.1,center.y),egui::Align2::LEFT_CENTER,"A",FontId::proportional(r*1.1),c); painter.text(Pos2::new(rect.left()+r*0.85,center.y),egui::Align2::LEFT_CENTER,"b",FontId::proportional(r*0.9),c); line(Pos2::new(center.x-r*0.75,center.y+r*0.75),Pos2::new(center.x+r*0.75,center.y-r*0.75)); }
-        Glyph::Sparkle => { let a=Pos2::new(center.x,center.y-r*0.8); let b=Pos2::new(center.x,center.y+r*0.8); let d=Pos2::new(center.x-r*0.8,center.y); let e=Pos2::new(center.x+r*0.8,center.y); line(a,b);line(d,e);line(Pos2::new(center.x+r*0.55,center.y+r*0.5),Pos2::new(center.x+r*0.9,center.y+r*0.85)); }
-        Glyph::Megaphone => { let a=Pos2::new(center.x-r*0.55,center.y-r*0.25); let b=Pos2::new(center.x+r*0.15,center.y-r*0.55); let d=Pos2::new(center.x+r*0.15,center.y+r*0.55); let e=Pos2::new(center.x-r*0.55,center.y+r*0.25); line(a,b);line(b,d);line(d,e);line(e,a);line(Pos2::new(center.x-r*0.55,center.y),Pos2::new(center.x-r*0.85,center.y));line(Pos2::new(center.x-r*0.3,center.y+r*0.35),Pos2::new(center.x-r*0.1,center.y+r*0.8)); }
-        Glyph::Person => { painter.circle_stroke(Pos2::new(center.x,center.y-r*0.35),r*0.28,s); let points=(0..=12).map(|i| { let a=std::f32::consts::PI+std::f32::consts::PI*i as f32/12.0; Pos2::new(center.x+a.cos()*r*0.72,center.y+a.sin()*r*0.72) }).collect::<Vec<_>>(); painter.add(egui::Shape::line(points,s)); }
-        Glyph::Gear => { painter.circle_stroke(center,r*0.52,s); painter.circle_stroke(center,r*0.2,s); for i in 0..8 { let a=std::f32::consts::TAU*i as f32/8.0; line(Pos2::new(center.x+a.cos()*r*0.62,center.y+a.sin()*r*0.62),Pos2::new(center.x+a.cos()*r*0.88,center.y+a.sin()*r*0.88)); } }
-        Glyph::Down => { line(Pos2::new(center.x-r*0.5,center.y-r*0.2),center+Vec2::new(0.0,r*0.3)); line(center+Vec2::new(0.0,r*0.3),Pos2::new(center.x+r*0.5,center.y-r*0.2)); }
-        Glyph::Check => { line(Pos2::new(center.x-r*0.7,center.y),Pos2::new(center.x-r*0.2,center.y+r*0.5)); line(Pos2::new(center.x-r*0.2,center.y+r*0.5),Pos2::new(center.x+r*0.75,center.y-r*0.55)); }
+#[cfg(windows)]
+mod win32 {
+    use super::*;
+    use std::os::windows::ffi::OsStringExt;
+
+    type BOOL = i32; type UINT = u32; type DWORD = u32; type WORD = u16; type LONG = i32;
+    type WPARAM = usize; type LPARAM = isize; type LRESULT = isize;
+    type HWND = *mut c_void; type HINSTANCE = *mut c_void; type HICON = *mut c_void;
+    type HCURSOR = *mut c_void; type HBRUSH = *mut c_void; type HDC = *mut c_void;
+    type HMENU = *mut c_void; type HGDIOBJ = *mut c_void; type HFONT = *mut c_void;
+    type WNDPROC = Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>;
+
+    #[repr(C)] #[derive(Clone, Copy, Default)] struct POINT { x: LONG, y: LONG }
+    #[repr(C)] #[derive(Clone, Copy, Default)] struct RECT { left: LONG, top: LONG, right: LONG, bottom: LONG }
+    #[repr(C)] struct WNDCLASSW { style: UINT, lpfnWndProc: WNDPROC, cbClsExtra: i32, cbWndExtra: i32, hInstance: HINSTANCE, hIcon: HICON, hCursor: HCURSOR, hbrBackground: HBRUSH, lpszMenuName: *const u16, lpszClassName: *const u16 }
+    #[repr(C)] struct MSG { hwnd: HWND, message: UINT, wParam: WPARAM, lParam: LPARAM, time: DWORD, pt: POINT, lPrivate: DWORD }
+    #[repr(C)] struct PAINTSTRUCT { hdc: HDC, fErase: BOOL, rcPaint: RECT, fRestore: BOOL, fIncUpdate: BOOL, rgbReserved: [u8; 32] }
+    #[repr(C)] struct OPENFILENAMEW {
+        lStructSize: DWORD, hwndOwner: HWND, hInstance: HINSTANCE, lpstrFilter: *const u16,
+        lpstrCustomFilter: *mut u16, nMaxCustFilter: DWORD, nFilterIndex: DWORD,
+        lpstrFile: *mut u16, nMaxFile: DWORD, lpstrFileTitle: *mut u16, nMaxFileTitle: DWORD,
+        lpstrInitialDir: *const u16, lpstrTitle: *const u16, Flags: DWORD, nFileOffset: WORD,
+        nFileExtension: WORD, lpstrDefExt: *const u16, lCustData: LPARAM,
+        lpfnHook: Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> UINT>,
+        lpTemplateName: *const u16, pvReserved: *mut c_void, dwReserved: DWORD, FlagsEx: DWORD,
     }
-}
 
-fn icon_button(ui: &mut egui::Ui, glyph: Glyph, size: f32, hint: &str) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    if !hint.is_empty() { response = response.on_hover_text(hint); }
-    if response.hovered() {
-        let fill = if matches!(glyph, Glyph::Close) && hint == "Close window" { Color32::from_rgb(196, 43, 28) } else { Color32::from_rgb(54, 54, 54) };
-        ui.painter().rect_filled(rect, 4.0, fill);
+    #[link(name="user32")]
+    extern "system" {
+        fn RegisterClassW(c: *const WNDCLASSW) -> u16;
+        fn CreateWindowExW(ex: DWORD, class: *const u16, title: *const u16, style: DWORD, x: i32, y: i32, w: i32, h: i32, parent: HWND, menu: HMENU, inst: HINSTANCE, param: *mut c_void) -> HWND;
+        fn DefWindowProcW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        fn GetMessageW(msg: *mut MSG, hwnd: HWND, min: UINT, max: UINT) -> BOOL;
+        fn TranslateMessage(msg: *const MSG) -> BOOL; fn DispatchMessageW(msg: *const MSG) -> LRESULT;
+        fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL; fn UpdateWindow(hwnd: HWND) -> BOOL;
+        fn PostQuitMessage(code: i32); fn PostMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> BOOL;
+        fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC; fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> BOOL;
+        fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL; fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> BOOL;
+        fn GetCursorPos(pt: *mut POINT) -> BOOL; fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+        fn CreatePopupMenu() -> HMENU; fn AppendMenuW(menu: HMENU, flags: UINT, id: usize, text: *const u16) -> BOOL;
+        fn TrackPopupMenu(menu: HMENU, flags: UINT, x: i32, y: i32, reserved: i32, hwnd: HWND, rect: *const RECT) -> UINT;
+        fn DestroyMenu(menu: HMENU) -> BOOL; fn ShowWindowAsync(hwnd: HWND, cmd: i32) -> BOOL;
+        fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: UINT) -> i32;
+        fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
+        fn SendMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        fn SetFocus(hwnd: HWND) -> HWND; fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
+        fn GetWindowTextLengthW(hwnd: HWND) -> i32; fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
+        fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
+        fn CreateFontW(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: DWORD, underline: DWORD, strike: DWORD, charset: DWORD, out_precision: DWORD, clip_precision: DWORD, quality: DWORD, pitch: DWORD, face: *const u16) -> HFONT;
+        fn GetKeyState(key: i32) -> i16;
+        fn SetProcessDpiAwarenessContext(context: *mut c_void) -> BOOL;
     }
-    draw_glyph(ui.painter(), rect.shrink(5.0), glyph, if response.enabled() { Color32::from_rgb(225, 225, 225) } else { Color32::from_rgb(114, 114, 114) });
-    response
-}
+    #[link(name="kernel32")] extern "system" { fn GetModuleHandleW(name: *const u16) -> HINSTANCE; }
+    #[link(name="gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(color: DWORD) -> HBRUSH; fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
+        fn SetBkMode(dc: HDC, mode: i32) -> i32; fn SetTextColor(dc: HDC, color: DWORD) -> DWORD;
+        fn DrawTextW(dc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: UINT) -> i32;
+        fn CreatePen(style: i32, width: i32, color: DWORD) -> HGDIOBJ; fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
+        fn MoveToEx(dc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL; fn LineTo(dc: HDC, x: i32, y: i32) -> BOOL;
+        fn Rectangle(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL; fn Ellipse(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL;
+        fn DeleteObject(obj: HGDIOBJ) -> BOOL;
+    }
+    #[link(name="comdlg32")] extern "system" { fn GetOpenFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL; fn GetSaveFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL; }
+    #[link(name="dwmapi")] extern "system" { fn DwmSetWindowAttribute(hwnd: HWND, attr: DWORD, value: *const c_void, size: DWORD) -> i32; }
 
-#[derive(Clone)]
-struct Document {
-    title: String,
-    text: String,
-    path: Option<PathBuf>,
-    saved_text: String,
-}
-impl Document {
-    fn new() -> Self { Self { title: "Untitled".into(), text: String::new(), path: None, saved_text: String::new() } }
-    fn dirty(&self) -> bool { self.text != self.saved_text }
-}
+    const CS_HREDRAW: UINT=0x0002; const CS_VREDRAW: UINT=0x0001; const WS_POPUP: DWORD=0x80000000;
+    const WS_THICKFRAME: DWORD=0x00040000; const WS_MINIMIZEBOX: DWORD=0x00020000; const WS_MAXIMIZEBOX: DWORD=0x00010000; const WS_SYSMENU: DWORD=0x00080000;
+    const WS_CHILD: DWORD=0x40000000; const WS_VISIBLE: DWORD=0x10000000; const WS_VSCROLL: DWORD=0x00200000; const WS_HSCROLL: DWORD=0x00100000;
+    const ES_MULTILINE: DWORD=0x0004; const ES_AUTOVSCROLL: DWORD=0x0040; const ES_AUTOHSCROLL: DWORD=0x0080;
+    const WM_CREATE: UINT=0x0001; const WM_SIZE: UINT=0x0005; const WM_SETFOCUS: UINT=0x0007; const WM_CLOSE: UINT=0x0010; const WM_DESTROY: UINT=0x0002;
+    const WM_PAINT: UINT=0x000F; const WM_COMMAND: UINT=0x0111; const WM_LBUTTONUP: UINT=0x0202; const WM_NCHITTEST: UINT=0x0084; const WM_CTLCOLOREDIT: UINT=0x0133;
+    const WM_KEYDOWN: UINT=0x0100; const EN_CHANGE: usize=0x0300; const EM_GETSEL: UINT=0x00B0; const EM_LINEFROMCHAR: UINT=0x00C9; const EM_LINEINDEX: UINT=0x00BB; const EM_SETSEL: UINT=0x00B1; const WM_SETFONT: UINT=0x0030;
+    const SW_SHOW: i32=5; const SW_MINIMIZE: i32=6; const SW_MAXIMIZE: i32=3; const SW_RESTORE: i32=9;
+    const HTCLIENT: LRESULT=1; const HTCAPTION: LRESULT=2; const HTLEFT: LRESULT=10; const HTRIGHT: LRESULT=11; const HTTOP: LRESULT=12; const HTTOPLEFT: LRESULT=13; const HTTOPRIGHT: LRESULT=14; const HTBOTTOM: LRESULT=15; const HTBOTTOMLEFT: LRESULT=16; const HTBOTTOMRIGHT: LRESULT=17;
+    const MF_STRING: UINT=0; const MF_SEPARATOR: UINT=0x0800; const TPM_RETURNCMD: UINT=0x0100; const TPM_LEFTALIGN: UINT=0;
+    const MB_YESNO: UINT=0x00000004; const MB_ICONQUESTION: UINT=0x00000020; const IDYES: i32=6;
+    const OFN_FILEMUSTEXIST: DWORD=0x1000; const OFN_PATHMUSTEXIST: DWORD=0x0800; const OFN_OVERWRITEPROMPT: DWORD=0x00000002;
+    const GWLP_USERDATA: i32=-21; const COLOR_EDIT_BG: DWORD=0x00272727; const COLOR_TEXT: DWORD=0x00CCCCCC;
+    const TITLE_H: i32=36; const TOOL_H: i32=36; const STATUS_H: i32=30; const APP_ID: u16=1; const EDIT_ID: usize=100;
 
-struct Notepad {
-    docs: Vec<Document>, active: usize,
-    zoom: f32,
-    status: String,
-    show_about: bool,
-    show_link: bool,
-    link_display: String,
-    link_address: String,
-    show_status_bar: bool,
-    word_wrap: bool,
-    tab_scroll: f32,
-    caret_line: usize,
-    caret_col: usize,
-}
-impl Default for Notepad {
-    fn default() -> Self { Self { docs: vec![Document::new()], active: 0, zoom: 1.0, status: String::new(), show_about: false, show_link: false, link_display: String::new(), link_address: String::new(), show_status_bar: true, word_wrap: true, tab_scroll: 0.0, caret_line: 1, caret_col: 1 } }
-}
-impl Notepad {
-    fn new_tab(&mut self) { self.docs.push(Document::new()); self.active = self.docs.len() - 1; }
-    fn open(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().pick_file() {
-            match fs::read_to_string(&path) {
-                Ok(text) => {
-                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_owned();
-                    self.docs.push(Document { title: name, text: text.clone(), path: Some(path), saved_text: text });
-                    self.active = self.docs.len() - 1;
-                    self.status = "File opened".into();
+    fn wide(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() }
+    fn rgb(r:u8,g:u8,b:u8)->DWORD { (r as DWORD)|((g as DWORD)<<8)|((b as DWORD)<<16) }
+    fn text(dc:HDC,s:&str,x:i32,y:i32,w:i32,h:i32,color:DWORD,size:i32,bold:bool) {
+        unsafe { SetTextColor(dc,color); let face=wide("Segoe UI"); let font=CreateFontW(-size,0,0,0,if bold {600}else{400},0,0,0,1,0,0,5,0,face.as_ptr()); let old=SelectObject(dc,font); let mut r=RECT{left:x,top:y,right:x+w,bottom:y+h}; let t=wide(s); DrawTextW(dc,t.as_ptr(),-1,&mut r,0x00000020|0x00000004); SelectObject(dc,old); DeleteObject(font); }
+    }
+    fn fill(dc:HDC,x:i32,y:i32,w:i32,h:i32,color:DWORD) { unsafe { let r=RECT{left:x,top:y,right:x+w,bottom:y+h}; let b=CreateSolidBrush(color); FillRect(dc,&r,b); DeleteObject(b); } }
+    fn line(dc:HDC,x1:i32,y1:i32,x2:i32,y2:i32,color:DWORD,width:i32) { unsafe { let p=CreatePen(0,width,color); let old=SelectObject(dc,p); MoveToEx(dc,x1,y1,null_mut()); LineTo(dc,x2,y2); SelectObject(dc,old); DeleteObject(p); } }
+    fn box_rect(dc:HDC,x:i32,y:i32,w:i32,h:i32,color:DWORD) { unsafe { let p=CreatePen(0,1,color);let old=SelectObject(dc,p);Rectangle(dc,x,y,x+w,y+h);SelectObject(dc,old);DeleteObject(p); } }
+
+    #[derive(Clone)] struct Doc { title:String, text:String, path:Option<PathBuf>, dirty:bool }
+    struct App { hwnd:HWND, editor:HWND, edit_font:HFONT, edit_brush:HBRUSH, tabs:Vec<Doc>, active:usize, status:String, show_status:bool, word_wrap:bool, scroll:usize }
+    static mut APP: Option<App> = None;
+
+    fn initial_docs() -> Vec<Doc> {
+        let labels=["-datab",".NET tr","AI Skil","promp","Most c","google","need t","the FR","FDR fo","DEC-0'","check","1 know","after e","Your c"];
+        let mut v=labels.iter().map(|s| Doc{title:(*s).into(),text:String::new(),path:None,dirty:true}).collect::<Vec<_>>();
+        v.push(Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false});v
+    }
+    fn update_document() {
+        unsafe {
+            if let Some(a)=APP.as_mut() { if a.editor.is_null(){return;} let len=GetWindowTextLengthW(a.editor);let mut b=vec![0u16;(len+1) as usize];GetWindowTextW(a.editor,b.as_mut_ptr(),len+1);let value=String::from_utf16_lossy(&b[..len as usize]);let doc=&mut a.tabs[a.active];doc.text=value;doc.dirty=true;if doc.path.is_none(){let line=doc.text.lines().next().unwrap_or("Untitled");doc.title=line.chars().take(6).collect();} }
+        }
+    }
+    fn layout(hwnd:HWND) {
+        unsafe { let mut r=RECT::default();GetClientRect(hwnd,&mut r);if let Some(a)=APP.as_mut(){if !a.editor.is_null(){MoveWindow(a.editor,0,TITLE_H+TOOL_H,r.right,r.bottom-TITLE_H-TOOL_H-if a.show_status{STATUS_H}else{0},1);}} }
+    }
+    unsafe fn paint(hwnd:HWND) {
+        let mut ps=PAINTSTRUCT{hdc:null_mut(),fErase:0,rcPaint:RECT::default(),fRestore:0,fIncUpdate:0,rgbReserved:[0;32]}; let dc=BeginPaint(hwnd,&mut ps);let mut r=RECT::default();GetClientRect(hwnd,&mut r);let width=r.right;
+        SetBkMode(dc,1); fill(dc,0,0,width,r.bottom,rgb(39,39,39)); fill(dc,0,0,width,TITLE_H,rgb(28,28,28)); fill(dc,0,TITLE_H,width,TOOL_H,rgb(39,39,39));
+        // App page icon, tab scroll controls, and a titlebar tab for each open document.
+        box_rect(dc,13,10,13,16,rgb(70,190,220));line(dc,16,15,23,15,rgb(70,190,220),1);line(dc,16,19,23,19,rgb(70,190,220),1);
+        let start_x=65; let caption_x=width-138; let tab_end=caption_x-52; let tab_width=78; let visible=((tab_end-start_x)/tab_width).max(1) as usize;
+        if let Some(a)=APP.as_ref(){
+            for (i,d) in a.tabs.iter().enumerate().skip(a.scroll).take(visible){let x=start_x+(i-a.scroll) as i32*tab_width;if i==a.active{fill(dc,x,2,tab_width,TITLE_H-2,rgb(39,39,39));}
+                text(dc,&d.title,x+7,7,52,21,if i==a.active{rgb(245,245,245)}else{rgb(160,160,160)},12,false);
+                if i==a.active{line(dc,x+61,15,x+67,21,rgb(210,210,210),1);line(dc,x+67,15,x+61,21,rgb(210,210,210),1);}else if d.dirty{let p=CreatePen(0,1,rgb(160,160,160));let old=SelectObject(dc,p);Ellipse(dc,x+64,15,x+69,20);SelectObject(dc,old);DeleteObject(p);}
+                line(dc,x+tab_width-1,9,x+tab_width-1,27,rgb(55,55,55),1);
+            }
+        }
+        // Tab scrolling/new-tab controls and native window commands share the tab row.
+        line(dc,tab_end+7,13,tab_end+12,18,rgb(205,205,205),1);line(dc,tab_end+12,18,tab_end+7,23,rgb(205,205,205),1);
+        let plus_x=tab_end+24;line(dc,plus_x+5,18,plus_x+17,18,rgb(220,220,220),1);line(dc,plus_x+11,12,plus_x+11,24,rgb(220,220,220),1);
+        line(dc,caption_x+16,18,caption_x+30,18,rgb(220,220,220),1);
+        box_rect(dc,caption_x+61,11,12,12,rgb(220,220,220));
+        line(dc,width-29,12,width-17,24,rgb(220,220,220),1);line(dc,width-17,12,width-29,24,rgb(220,220,220),1);
+        // Main menu and toolbar row.
+        text(dc,"File",12,TITLE_H+7,35,22,rgb(238,238,238),14,false);text(dc,"Edit",58,TITLE_H+7,35,22,rgb(238,238,238),14,false);text(dc,"View",105,TITLE_H+7,42,22,rgb(238,238,238),14,false);
+        text(dc,"H1",width/2-190,TITLE_H+7,24,22,rgb(238,238,238),13,false);line(dc,width/2-157,TITLE_H+14,width/2-153,TITLE_H+18,rgb(210,210,210),1);line(dc,width/2-153,TITLE_H+18,width/2-149,TITLE_H+14,rgb(210,210,210),1);
+        // List glyph
+        for y in [TITLE_H+10,TITLE_H+16,TITLE_H+22]{line(dc,width/2-126,y,width/2-124,y,rgb(220,220,220),2);line(dc,width/2-119,y,width/2-105,y,rgb(220,220,220),1);}
+        text(dc,"B",width/2-80,TITLE_H+5,18,25,rgb(240,240,240),16,true);text(dc,"I",width/2-52,TITLE_H+5,18,25,rgb(240,240,240),16,false);text(dc,"S",width/2-24,TITLE_H+5,18,25,rgb(240,240,240),16,false);line(dc,width/2-25,TITLE_H+17,width/2-11,TITLE_H+17,rgb(220,220,220),1);
+        // Link, table, clear formatting, and utilities are vector strokes, no symbol-font dependency.
+        box_rect(dc,width/2+9,TITLE_H+11,10,8,rgb(220,220,220));box_rect(dc,width/2+17,TITLE_H+15,10,8,rgb(220,220,220));
+        for n in 0..4{line(dc,width/2+49+n*5,TITLE_H+10,width/2+49+n*5,TITLE_H+25,rgb(220,220,220),1);line(dc,width/2+49,TITLE_H+10+n*5,width/2+64,TITLE_H+10+n*5,rgb(220,220,220),1);}
+        text(dc,"A",width/2+78,TITLE_H+7,13,20,rgb(220,220,220),13,false);text(dc,"b",width/2+91,TITLE_H+10,13,18,rgb(220,220,220),11,false);line(dc,width/2+77,TITLE_H+26,width/2+102,TITLE_H+7,rgb(220,220,220),1);
+        let rx=width-180; // sparkle pen, megaphone, profile, settings
+        line(dc,rx+4,TITLE_H+11,rx+4,TITLE_H+23,rgb(220,220,220),1);line(dc,rx-2,TITLE_H+17,rx+10,TITLE_H+17,rgb(220,220,220),1);line(dc,rx+13,TITLE_H+19,rx+23,TITLE_H+9,rgb(220,220,220),2);
+        line(dc,rx+47,TITLE_H+13,rx+61,TITLE_H+8,rgb(220,220,220),1);line(dc,rx+61,TITLE_H+8,rx+61,TITLE_H+23,rgb(220,220,220),1);line(dc,rx+61,TITLE_H+23,rx+47,TITLE_H+18,rgb(220,220,220),1);line(dc,rx+47,TITLE_H+18,rx+47,TITLE_H+13,rgb(220,220,220),1);
+        unsafe{let p=CreatePen(0,1,rgb(220,220,220));let old=SelectObject(dc,p);Ellipse(dc,rx+88,TITLE_H+8,rx+104,TITLE_H+24);Ellipse(dc,rx+93,TITLE_H+11,rx+99,TITLE_H+17);SelectObject(dc,old);DeleteObject(p);}
+        unsafe{let p=CreatePen(0,1,rgb(220,220,220));let old=SelectObject(dc,p);Ellipse(dc,rx+132,TITLE_H+9,rx+148,TITLE_H+25);Ellipse(dc,rx+137,TITLE_H+14,rx+143,TITLE_H+20);SelectObject(dc,old);DeleteObject(p);}
+        if let Some(a)=APP.as_ref(){if a.show_status{let y=r.bottom-STATUS_H;fill(dc,0,y,width,STATUS_H,rgb(36,36,36));line(dc,0,y,width,y,rgb(55,55,55),1);let (ln,col)=caret(a.editor);let chars=GetWindowTextLengthW(a.editor).max(0);text(dc,&format!("Ln {ln}, Col {col}    |    {chars} characters    |"),18,y+6,280,20,rgb(197,197,197),12,false);text(dc,"AA",310,y+5,23,20,rgb(245,245,245),13,true);text(dc,"Formatted",334,y+6,85,20,rgb(245,245,245),12,false);text(dc,&format!("{}%",a.zoom()),width-380,y+6,46,20,rgb(197,197,197),12,false);text(dc,"Windows (CRLF)",width-312,y+6,110,20,rgb(197,197,197),12,false);text(dc,"UTF-8",width-175,y+6,70,20,rgb(197,197,197),12,false);}}
+        EndPaint(hwnd,&ps);
+    }
+    trait Zoom { fn zoom(&self)->u32; } impl Zoom for App {fn zoom(&self)->u32{100}}
+    unsafe fn caret(editor:HWND)->(i32,i32){if editor.is_null(){return(1,1);}let mut start:usize=0;let mut end:usize=0;SendMessageW(editor,EM_GETSEL,&mut start as *mut usize as usize,&mut end as *mut usize as isize);let line=SendMessageW(editor,EM_LINEFROMCHAR,start,0) as i32+1;let idx=SendMessageW(editor,EM_LINEINDEX,start,0);(line,(start as isize-idx).max(0) as i32+1)}
+
+    fn create_file_menu()->HMENU {unsafe{let m=CreatePopupMenu();menu_item(m,"New tab\tCtrl+N",1001);menu_item(m,"New window\tCtrl+Shift+N",1002);menu_item(m,"New Markdown tab",1003);menu_item(m,"Open\tCtrl+O",1004);menu_item(m,"Recent",1005);menu_item(m,"Save\tCtrl+S",1006);menu_item(m,"Save as\tCtrl+Shift+S",1007);menu_item(m,"Save all\tCtrl+Alt+S",1008);separator(m);menu_item(m,"Page setup",1009);menu_item(m,"Print\tCtrl+P",1010);separator(m);menu_item(m,"Close tab\tCtrl+W",1011);menu_item(m,"Close window\tCtrl+Shift+W",1012);menu_item(m,"Exit",1013);m}}
+    fn create_edit_menu()->HMENU {unsafe{let m=CreatePopupMenu();for (s,id) in [("Undo\tCtrl+Z",1101),("Cut\tCtrl+X",1102),("Copy\tCtrl+C",1103),("Paste\tCtrl+V",1104),("Delete\tDel",1105)]{menu_item(m,s,id);}separator(m);menu_item(m,"Clear formatting",1106);separator(m);for(s,id)in[("Search with Bing\tCtrl+E",1107),("Find\tCtrl+F",1108),("Find next\tF3",1109),("Find previous\tShift+F3",1110),("Replace\tCtrl+H",1111),("Go to\tCtrl+G",1112),("Select all\tCtrl+A",1113),("Time/Date\tF5",1114)]{menu_item(m,s,id);}separator(m);menu_item(m,"Font",1115);m}}
+    fn create_view_menu()->HMENU {unsafe{let m=CreatePopupMenu();menu_item(m,"Zoom",1201);menu_item(m,"Status bar",1202);menu_item(m,"Word wrap",1203);menu_item(m,"Markdown",1204);m}}
+    unsafe fn menu_item(m:HMENU,s:&str,id:usize){let t=wide(s);AppendMenuW(m,MF_STRING,id,t.as_ptr());}
+    unsafe fn separator(m:HMENU){AppendMenuW(m,MF_SEPARATOR,0,null());}
+    unsafe fn popup(hwnd:HWND,m:HMENU){let mut p=POINT::default();GetCursorPos(&mut p);SetForegroundWindow(hwnd);let id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_LEFTALIGN,p.x,p.y,0,hwnd,null());DestroyMenu(m);if id!=0{PostMessageW(hwnd,WM_COMMAND,id,0);}}
+
+    unsafe fn choose_file(hwnd:HWND,save:bool)->Option<PathBuf>{
+        let filter=wide("Text files (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0All files (*.*)\0*.*\0\0");let mut path=vec![0u16;32768];let mut title=wide("");let mut ofn:OPENFILENAMEW=std::mem::zeroed();ofn.lStructSize=size_of::<OPENFILENAMEW>() as u32;ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter.as_ptr();ofn.lpstrFile=path.as_mut_ptr();ofn.nMaxFile=path.len() as u32;ofn.lpstrFileTitle=title.as_mut_ptr();ofn.nMaxFileTitle=title.len() as u32;ofn.Flags=OFN_PATHMUSTEXIST|if save{OFN_OVERWRITEPROMPT}else{OFN_FILEMUSTEXIST};let ok=if save{GetSaveFileNameW(&mut ofn)}else{GetOpenFileNameW(&mut ofn)};if ok==0{None}else{let n=path.iter().position(|x|*x==0).unwrap_or(path.len());Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))}
+    }
+    unsafe fn save_active(hwnd:HWND,save_as:bool){update_document();let active=APP.as_ref().unwrap().active;let existing=APP.as_ref().unwrap().tabs[active].path.clone();let path=if save_as||existing.is_none(){choose_file(hwnd,true)}else{existing};if let Some(path)=path{let data=APP.as_ref().unwrap().tabs[active].text.clone();match fs::write(&path,data){Ok(())=>{let a=APP.as_mut().unwrap();a.tabs[a.active].title=path.file_name().and_then(|p|p.to_str()).unwrap_or("Document").into();a.tabs[a.active].path=Some(path);a.tabs[a.active].dirty=false;a.status="File saved".into();},Err(e)=>APP.as_mut().unwrap().status=format!("Could not save: {e}")};InvalidateRect(hwnd,null(),1);}}
+    unsafe fn open_file(hwnd:HWND){if let Some(path)=choose_file(hwnd,false){match fs::read_to_string(&path){Ok(value)=>{let a=APP.as_mut().unwrap();let title=path.file_name().and_then(|p|p.to_str()).unwrap_or("Document").to_string();a.tabs.push(Doc{title,text:value.clone(),path:Some(path),dirty:false});a.active=a.tabs.len()-1;SetWindowTextW(a.editor,wide(&value).as_ptr());a.status="File opened".into();},Err(e)=>APP.as_mut().unwrap().status=format!("Could not open: {e}")};InvalidateRect(hwnd,null(),1);}}
+
+    unsafe extern "system" fn wndproc(hwnd:HWND,msg:UINT,wp:WPARAM,lp:LPARAM)->LRESULT {
+        match msg {
+            WM_CREATE=>{
+                let editor=CreateWindowExW(0,wide("EDIT").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_HSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());
+                let face=wide("Consolas");let font=CreateFontW(-15,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());SendMessageW(editor,WM_SETFONT,font as usize,1);
+                if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
+                let dark: i32=1;DwmSetWindowAttribute(hwnd,20,&dark as *const _ as *const c_void,size_of::<i32>() as u32);
+                let rounded: i32=2;DwmSetWindowAttribute(hwnd,33,&rounded as *const _ as *const c_void,size_of::<i32>() as u32);
+                layout(hwnd);0
+            }
+            WM_SIZE=>{layout(hwnd);InvalidateRect(hwnd,null(),1);0}
+            WM_PAINT=>{paint(hwnd);0}
+            WM_CTLCOLOREDIT=>{SetTextColor(wp as HDC,COLOR_TEXT);SetBkColor(wp as HDC,COLOR_EDIT_BG);APP.as_ref().map(|a|a.edit_brush).unwrap_or(null_mut()) as LRESULT}
+            WM_COMMAND=>{
+                let id=(wp&0xffff) as u32;let code=((wp>>16)&0xffff) as usize;
+                if id as usize==EDIT_ID&&code==EN_CHANGE{update_document();InvalidateRect(hwnd,null(),1);return 0;}
+                match id{
+                    1001=>{let a=APP.as_mut().unwrap();a.tabs.push(Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false});a.active=a.tabs.len()-1;SetWindowTextW(a.editor,wide("").as_ptr());SetFocus(a.editor);InvalidateRect(hwnd,null(),1);}
+                    1004=>open_file(hwnd),1006=>save_active(hwnd,false),1007=>save_active(hwnd,true),
+                    1011=>{let a=APP.as_mut().unwrap();if a.tabs[a.active].dirty{a.status="Save this tab before closing".into();}else if a.tabs.len()>1{a.tabs.remove(a.active);a.active=a.active.min(a.tabs.len()-1);SetWindowTextW(a.editor,wide(&a.tabs[a.active].text).as_ptr());}else{SetWindowTextW(a.editor,wide("").as_ptr());a.tabs[0]=Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false};}InvalidateRect(hwnd,null(),1);}
+                    1013=>{PostMessageW(hwnd,WM_CLOSE,0,0);},
+                    1202=>{let a=APP.as_mut().unwrap();a.show_status=!a.show_status;layout(hwnd);InvalidateRect(hwnd,null(),1);}
+                    1203=>{let a=APP.as_mut().unwrap();a.word_wrap=!a.word_wrap;InvalidateRect(hwnd,null(),1);}
+                    1104=>{SendMessageW(a_editor(),0x0302,0,0);},
+                    _=>{let a=APP.as_mut().unwrap();a.status="This menu command is a visual shell in the current native-window phase".into();InvalidateRect(hwnd,null(),1);}
+                }0
+            }
+            WM_LBUTTONUP=>{
+                let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;let mut r=RECT::default();GetClientRect(hwnd,&mut r);let w=r.right;
+                if y<TITLE_H {
+                    if x>=w-46{ShowWindowAsync(hwnd,SW_MINIMIZE);return 0;}if x>=w-92{let max=IsZoomed(hwnd)!=0;ShowWindowAsync(hwnd,if max{SW_RESTORE}else{SW_MAXIMIZE});return 0;}if x>=w-138{PostMessageW(hwnd,WM_CLOSE,0,0);return 0;}
+                    let start_x=65;let tab_end=w-138-52;let tw=78;let visible=((tab_end-start_x)/tw).max(1) as usize;
+                    if x>=43&&x<65{let a=APP.as_mut().unwrap();a.scroll=a.scroll.saturating_sub(1);InvalidateRect(hwnd,null(),1);return 0;}
+                    if x>=start_x&&x<tab_end{let a=APP.as_mut().unwrap();let local=((x-start_x)/tw) as usize;let actual=a.scroll+local;if actual<a.tabs.len(){if x-start_x-(local as i32*tw)>60&&actual==a.active{if a.tabs[actual].dirty{a.status="Save this tab before closing".into();}else if a.tabs.len()>1{a.tabs.remove(actual);a.active=a.active.min(a.tabs.len()-1);SetWindowTextW(a.editor,wide(&a.tabs[a.active].text).as_ptr());}}else{a.active=actual;SetWindowTextW(a.editor,wide(&a.tabs[a.active].text).as_ptr());SetFocus(a.editor);}InvalidateRect(hwnd,null(),1);return 0;} }
+                    if x>=tab_end&&x<tab_end+24{let a=APP.as_mut().unwrap();if a.scroll+visible<a.tabs.len(){a.scroll+=1;}InvalidateRect(hwnd,null(),1);return 0;}
+                    if x>=tab_end+24&&x<w-138{let a=APP.as_mut().unwrap();a.tabs.push(Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false});a.active=a.tabs.len()-1;SetWindowTextW(a.editor,wide("").as_ptr());InvalidateRect(hwnd,null(),1);return 0;}
+                }else if y<TITLE_H+TOOL_H{
+                    let menu=if x<48{Some(create_file_menu())}else if x<93{Some(create_edit_menu())}else if x<150{Some(create_view_menu())}else{None};if let Some(m)=menu{popup(hwnd,m);return 0;}
                 }
-                Err(error) => self.status = format!("Could not open file: {error}"),
+                0
             }
-        }
-    }
-    fn save(&mut self, save_as: bool) {
-        let doc = &mut self.docs[self.active];
-        let path = if save_as || doc.path.is_none() { rfd::FileDialog::new().set_file_name(&doc.title).save_file() } else { doc.path.clone() };
-        if let Some(path) = path {
-            match fs::write(&path, &doc.text) {
-                Ok(()) => {
-                    doc.title = path.file_name().and_then(|n| n.to_str()).unwrap_or("Document").to_owned();
-                    doc.path = Some(path);
-                    doc.saved_text = doc.text.clone();
-                    self.status = "File saved".into();
-                }
-                Err(error) => self.status = format!("Could not save file: {error}"),
+            WM_KEYDOWN=>{
+                let ctrl=(GetKeyState(0x11)&0x8000)!=0;
+                if ctrl {match wp as u32{0x4e=>{PostMessageW(hwnd,WM_COMMAND,1001,0);return 0;},0x4f=>{PostMessageW(hwnd,WM_COMMAND,1004,0);return 0;},0x53=>{PostMessageW(hwnd,WM_COMMAND,1006,0);return 0;},0x57=>{PostMessageW(hwnd,WM_COMMAND,1011,0);return 0;},_=>{}}}
+                DefWindowProcW(hwnd,msg,wp,lp)
             }
+            WM_NCHITTEST=>{
+                let sx=(lp as u16 as i16) as i32;let sy=((lp>>16) as u16 as i16) as i32;let mut p=POINT{x:sx,y:sy};ScreenToClient(hwnd,&mut p);let mut r=RECT::default();GetClientRect(hwnd,&mut r);let e=6;
+                if p.x<e&&p.y<e{return HTTOPLEFT;}if p.x>=r.right-e&&p.y<e{return HTTOPRIGHT;}if p.x<e&&p.y>=r.bottom-e{return HTBOTTOMLEFT;}if p.x>=r.right-e&&p.y>=r.bottom-e{return HTBOTTOMRIGHT;}if p.y<e{return HTTOP;}if p.y>=r.bottom-e{return HTBOTTOM;}if p.x<e{return HTLEFT;}if p.x>=r.right-e{return HTRIGHT;}
+                if p.y<TITLE_H {let caption_start=r.right-138;let tab_end=caption_start-52;let visible=((tab_end-65)/78).max(1) as usize;let count=APP.as_ref().map(|a|a.tabs.len().saturating_sub(a.scroll).min(visible)).unwrap_or(0) as i32;let tabs_right=65+count*78;if p.x>=caption_start||p.x<65||(p.x>=43&&p.x<65)||(p.x>=tab_end&&p.x<caption_start)||(p.x>=65&&p.x<tabs_right){return HTCLIENT;}return HTCAPTION;}HTCLIENT
+            }
+            WM_CLOSE=>{let dirty=APP.as_ref().map(|a|a.tabs.iter().any(|d|d.dirty)).unwrap_or(false);if dirty{let answer=MessageBoxW(hwnd,wide("Some tabs have unsaved changes. Exit anyway?").as_ptr(),wide("Custom Notepad").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return 0;}}DefWindowProcW(hwnd,msg,wp,lp)}
+            WM_DESTROY=>{if let Some(a)=APP.as_ref(){if !a.edit_font.is_null(){DeleteObject(a.edit_font);}if !a.edit_brush.is_null(){DeleteObject(a.edit_brush);}}PostQuitMessage(0);0}
+            _=>DefWindowProcW(hwnd,msg,wp,lp)
         }
     }
-    fn close_active(&mut self) {
-        if self.docs[self.active].dirty() {
-            self.status = "Tab has unsaved changes; save it before closing".into();
-            return;
-        }
-        if self.docs.len() == 1 { self.docs[0] = Document::new(); }
-        else { self.docs.remove(self.active); self.active = self.active.min(self.docs.len()-1); }
-    }
-}
-impl eframe::App for Notepad {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BAR;
-        visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(54, 54, 54);
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        visuals.widgets.active.bg_fill = Color32::from_rgb(63, 63, 63);
-        visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
-        visuals.widgets.open.bg_fill = Color32::from_rgb(63, 63, 63);
-        visuals.widgets.open.bg_stroke = egui::Stroke::NONE;
-        ctx.set_visuals(visuals);
-        if ctx.input(|i| i.key_pressed(Key::Escape)) { self.show_link = false; }
-        ctx.style_mut(|style| {
-            style.spacing.item_spacing = Vec2::new(5.0, 4.0);
-            style.spacing.button_padding = Vec2::new(6.0, 3.0);
-        });
-        let ctrl = ctx.input(|i| i.modifiers.command);
-        if ctrl && ctx.input(|i| i.key_pressed(Key::N)) { self.new_tab(); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::O)) { self.open(); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::S)) { self.save(false); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::W)) { self.close_active(); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::Equals)) { self.zoom = (self.zoom + 0.1).min(2.0); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::Minus)) { self.zoom = (self.zoom - 0.1).max(0.6); }
-        if ctrl && ctx.input(|i| i.key_pressed(Key::Num0)) { self.zoom = 1.0; }
+    unsafe fn a_editor()->HWND{APP.as_ref().map(|a|a.editor).unwrap_or(null_mut())}
+    #[link(name="user32")] extern "system" {fn IsZoomed(hwnd:HWND)->BOOL;}
 
-        egui::TopBottomPanel::top("tabs").exact_height(38.0).frame(egui::Frame::none().fill(BAR)).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                icon_button(ui, Glyph::App, 22.0, "Custom Notepad");
-                if icon_button(ui, Glyph::Left, 34.0, "Scroll tabs left").clicked() { self.tab_scroll = (self.tab_scroll - 180.0).max(0.0); }
-                let strip_width = (ui.available_width() - 92.0).max(80.0);
-                egui::ScrollArea::horizontal().id_salt("tab-strip").max_width(strip_width).max_height(32.0).horizontal_scroll_offset(self.tab_scroll).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for idx in 0..self.docs.len() {
-                            let doc = &self.docs[idx];
-                            let title = if doc.path.is_none() && !doc.text.trim().is_empty() {
-                                doc.text.lines().next().unwrap_or("Untitled").chars().take(6).collect::<String>()
-                            } else { doc.title.chars().take(6).collect::<String>() };
-                            let mut tab = egui::Button::new(RichText::new(title).size(12.5)).stroke(Stroke::NONE);
-                            if idx == self.active { tab = tab.fill(Color32::from_rgb(39, 39, 39)); }
-                            let response = ui.add(tab);
-                            if response.clicked() { self.active = idx; }
-                            if idx == self.active { icon_button(ui, Glyph::Close, 18.0, "Close tab"); }
-                            else if doc.dirty() { icon_button(ui, Glyph::Dot, 12.0, "Unsaved changes"); }
-                            if response.middle_clicked() && self.docs.len() > 1 {
-                                if self.docs[idx].dirty() { self.status = "Tab has unsaved changes; save it before closing".into(); }
-                                else { self.docs.remove(idx); self.active = self.active.min(self.docs.len()-1); }
-                                break;
-                            }
-                        }
-                    });
-                });
-                if icon_button(ui, Glyph::Right, 34.0, "Scroll tabs right").clicked() { self.tab_scroll += 180.0; }
-                if icon_button(ui, Glyph::Plus, 34.0, "New tab").clicked() { self.new_tab(); }
-                let drag_width = (ui.available_width() - 145.0).max(0.0);
-                let drag = ui.allocate_response(Vec2::new(drag_width, 34.0), Sense::click_and_drag());
-                if drag.drag_started() { ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag); }
-                if drag.double_clicked() {
-                    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                }
-                if icon_button(ui, Glyph::Minimize, 42.0, "Minimize window").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)); }
-                let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-                if icon_button(ui, if maximized { Glyph::Restore } else { Glyph::Maximize }, 42.0, "Maximize or restore window").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)); }
-                if icon_button(ui, Glyph::Close, 42.0, "Close window").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
-            });
-        });
-        egui::TopBottomPanel::top("ribbon").exact_height(40.0).frame(egui::Frame::none().fill(BG)).show(ctx, |ui| {
-            let has_text = !self.docs[self.active].text.is_empty();
-            ui.horizontal_centered(|ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("New tab                                      Ctrl+N").clicked() { self.new_tab(); ui.close_menu(); }
-                    ui.add_enabled(false, egui::Button::new("New window                           Ctrl+Shift+N"));
-                    ui.add_enabled(false, egui::Button::new("New Markdown tab"));
-                    if ui.button("Open                                          Ctrl+O").clicked() { self.open(); ui.close_menu(); }
-                    ui.menu_button("Recent", |ui| { ui.label("No recent files"); ui.separator(); ui.button("Clear list"); });
-                    if ui.button("Save                                          Ctrl+S").clicked() { self.save(false); ui.close_menu(); }
-                    if ui.button("Save as                                   Ctrl+Shift+S").clicked() { self.save(true); ui.close_menu(); }
-                    ui.add_enabled(false, egui::Button::new("Save all                                  Ctrl+Alt+S"));
-                    ui.separator();
-                    ui.add_enabled(false, egui::Button::new("Page setup"));
-                    ui.add_enabled(false, egui::Button::new("Print                                          Ctrl+P"));
-                    ui.separator();
-                    if ui.button("Close tab                                 Ctrl+W").clicked() { self.close_active(); ui.close_menu(); }
-                    ui.add_enabled(false, egui::Button::new("Close window                        Ctrl+Shift+W"));
-                    if ui.button("Exit").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
-                });
-                ui.menu_button("Edit", |ui| {
-                    ui.add_enabled(has_text, egui::Button::new("Undo                                          Ctrl+Z"));
-                    ui.add_enabled(false, egui::Button::new("Cut                                            Ctrl+X"));
-                    ui.add_enabled(false, egui::Button::new("Copy                                         Ctrl+C"));
-                    ui.button("Paste                                        Ctrl+V");
-                    ui.add_enabled(false, egui::Button::new("Delete                                             Del"));
-                    ui.separator();
-                    ui.button("Clear formatting").on_hover_text("Clear formatting");
-                    ui.separator();
-                    ui.add_enabled(false, egui::Button::new("Search with Bing                   Ctrl+E"));
-                    ui.add_enabled(has_text, egui::Button::new("Find                                            Ctrl+F"));
-                    ui.add_enabled(has_text, egui::Button::new("Find next                                              F3"));
-                    ui.add_enabled(has_text, egui::Button::new("Find previous                                Shift+F3"));
-                    ui.add_enabled(has_text, egui::Button::new("Replace                                      Ctrl+H"));
-                    ui.button("Go to                                         Ctrl+G");
-                    ui.button("Select all                                  Ctrl+A");
-                    ui.button("Time/Date                                          F5");
-                    ui.separator();
-                    ui.button("Font");
-                });
-                ui.menu_button("View", |ui| {
-                    ui.menu_button("Zoom", |ui| {
-                        if ui.button("Zoom in                                      Ctrl++").clicked() { self.zoom = (self.zoom + 0.1).min(2.0); }
-                        if ui.button("Zoom out                                  Ctrl+-").clicked() { self.zoom = (self.zoom - 0.1).max(0.6); }
-                        if ui.button("Restore default zoom                   Ctrl+0").clicked() { self.zoom = 1.0; }
-                    });
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
-                        if self.show_status_bar { draw_glyph(ui.painter(), rect, Glyph::Check, FG); }
-                        if ui.selectable_label(false, "Status bar").clicked() { self.show_status_bar = !self.show_status_bar; }
-                    });
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), Sense::hover());
-                        if self.word_wrap { draw_glyph(ui.painter(), rect, Glyph::Check, FG); }
-                        if ui.selectable_label(false, "Word wrap").clicked() { self.word_wrap = !self.word_wrap; }
-                    });
-                    ui.menu_button("Markdown", |ui| { ui.label("Markdown options are not specified in this phase."); });
-                });
-                ui.separator();
-                ui.add_space((ui.available_width() * 0.22).max(52.0));
-                ui.menu_button("H1", |ui| {
-                    for item in ["Title", "Subtitle", "Heading", "Subheading", "Section", "Subsection", "Body"] {
-                        ui.horizontal(|ui| {
-                            let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 20.0), Sense::hover());
-                            if item == "Body" { ui.painter().rect_filled(bar, 1.0, Color32::from_rgb(168,85,247)); }
-                            if ui.selectable_label(item == "Body", item).clicked() { ui.close_menu(); }
-                        });
-                    }
-                });
-                icon_button(ui, Glyph::Down, 18.0, "Heading style");
-                let list_menu = ui.menu_button("  ", |ui| {
-                    ui.button("Bulleted list"); ui.button("Numbered list");
-                    ui.separator(); ui.add_enabled(false, egui::Button::new("Increase indent")); ui.add_enabled(false, egui::Button::new("Decrease indent"));
-                });
-                draw_glyph(ui.painter(), list_menu.response.rect.shrink(5.0), Glyph::List, Color32::from_rgb(225,225,225));
-                icon_button(ui, Glyph::Down, 18.0, "List options");
-                ui.separator();
-                ui.button(RichText::new("B").strong()).on_hover_text("Bold");
-                ui.button(RichText::new("I").italics()).on_hover_text("Italic");
-                let strike = ui.button("S").on_hover_text("Strikethrough");
-                ui.painter().line_segment([Pos2::new(strike.rect.left()+5.0,strike.rect.center().y),Pos2::new(strike.rect.right()-5.0,strike.rect.center().y)],Stroke::new(1.1_f32,FG));
-                if icon_button(ui, Glyph::Link, 28.0, "Link").clicked() { self.show_link = true; self.link_display.clear(); self.link_address.clear(); ctx.memory_mut(|m| m.request_focus(egui::Id::new("link-display"))); }
-                let table_menu = ui.menu_button("  ", |ui| {
-                    ui.label("Insert table");
-                    for row in 0..5 { ui.horizontal(|ui| { for col in 0..5 { ui.add_sized(Vec2::splat(22.0), egui::Button::new(" ").stroke(Stroke::new(1.0_f32, Color32::from_gray(90)))).on_hover_text(format!("{} x {} table", row+1, col+1)); } }); }
-                    ui.separator(); ui.button("Insert table"); ui.add_enabled(false, egui::Button::new("Edit table"));
-                });
-                draw_glyph(ui.painter(), table_menu.response.rect.shrink(5.0), Glyph::Table, Color32::from_rgb(225,225,225));
-                icon_button(ui, Glyph::Down, 18.0, "Table options");
-                icon_button(ui, Glyph::Clear, 28.0, "Clear formatting (Ctrl+Space)");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, Glyph::Gear, 30.0, "Settings").clicked() { self.show_about = true; }
-                    icon_button(ui, Glyph::Person, 30.0, "Account");
-                    icon_button(ui, Glyph::Megaphone, 30.0, "Announcements");
-                    icon_button(ui, Glyph::Sparkle, 28.0, "Writing tools");
-                    icon_button(ui, Glyph::Down, 18.0, "Writing tools menu");
-                });
-            });
-        });
-        if self.show_status_bar {
-            egui::TopBottomPanel::bottom("status").exact_height(28.0).frame(egui::Frame::none().fill(BAR)).show(ctx, |ui| {
-                let chars = self.docs[self.active].text.chars().count();
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(format!("Ln {}, Col {}", self.caret_line, self.caret_col)).color(FG)); ui.separator();
-                    ui.label(RichText::new(format!("{chars} characters")).color(FG)); ui.separator();
-                    let (aa_rect, _) = ui.allocate_exact_size(Vec2::new(24.0, 18.0), Sense::hover());
-                    ui.painter().text(Pos2::new(aa_rect.left()+1.0, aa_rect.center().y), egui::Align2::LEFT_CENTER, "A", FontId::proportional(13.0), Color32::WHITE);
-                    ui.painter().text(Pos2::new(aa_rect.left()+10.0, aa_rect.center().y+1.0), egui::Align2::LEFT_CENTER, "A", FontId::proportional(11.0), Color32::WHITE);
-                    ui.label(RichText::new("Formatted").color(Color32::WHITE));
-                    if !self.status.is_empty() { ui.separator(); ui.label(RichText::new(&self.status).color(FG)); }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("UTF-8").color(FG));
-                        ui.add_space(16.0);
-                        ui.label(RichText::new("Windows (CRLF)").color(FG));
-                        ui.add_space(16.0);
-                        ui.label(RichText::new(format!("{}%", (self.zoom*100.0) as u32)).color(FG));
-                        ui.separator();
-                    });
-                });
-            });
-        }
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 15.0, right: 15.0, top: 7.0, bottom: 5.0 })).show(ctx, |ui| {
-            let doc = &mut self.docs[self.active];
-            let font_size = 16.0 * self.zoom;
-            let rows = (ui.available_height() / font_size).max(1.0) as usize;
-            let editor = TextEdit::multiline(&mut doc.text).id(egui::Id::new("editor")).font(FontId::monospace(font_size)).desired_rows(rows).desired_width(if self.word_wrap { f32::INFINITY } else { 12000.0 }).frame(false).text_color(FG).hint_text("").show(ui);
-            if editor.response.changed() { ctx.request_repaint(); }
-            if let Some(cursor) = editor.cursor_range {
-                let index = cursor.primary.ccursor.index.min(doc.text.chars().count());
-                let prefix = doc.text.chars().take(index).collect::<String>();
-                self.caret_line = prefix.chars().filter(|c| *c == '\n').count() + 1;
-                self.caret_col = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-            }
-        });
-        if self.show_link {
-            egui::Window::new("Link").collapsible(false).resizable(false).default_width(390.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-                ui.add_space(8.0);
-                ui.label("Display text");
-                let display = ui.add(TextEdit::singleline(&mut self.link_display).id(egui::Id::new("link-display")).hint_text("Text for the link (optional)").frame(false).desired_width(f32::INFINITY));
-                if display.has_focus() { ui.painter().line_segment([display.rect.left_bottom(), display.rect.right_bottom()], egui::Stroke::new(2.0_f32, Color32::from_rgb(168, 85, 247))); }
-                ui.add_space(12.0);
-                ui.label("Address");
-                let address = ui.add(TextEdit::singleline(&mut self.link_address).hint_text("Link to an existing webpage").frame(false).desired_width(f32::INFINITY));
-                if address.has_focus() { ui.painter().line_segment([address.rect.left_bottom(), address.rect.right_bottom()], egui::Stroke::new(2.0_f32, Color32::from_rgb(168, 85, 247))); }
-                ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.link_address.trim().is_empty(), egui::Button::new("Insert")).clicked() {
-                        self.show_link = false;
-                        self.status = "Link insertion is a visual-only shell in Phase 1".into();
-                    }
-                    if ui.button("Cancel").clicked() { self.show_link = false; }
-                });
-            });
-        }
-        if self.show_about { egui::Window::new("Custom Notepad").collapsible(false).resizable(false).show(ctx, |ui| { ui.label("A Rust desktop notepad inspired by the reference layout."); ui.label(&self.status); if ui.button("Close").clicked() { self.show_about = false; } }); }
-    }
-}
-fn configure_fonts(ctx: &egui::Context) {
-    #[cfg(target_os = "windows")]
-    {
-        let mut fonts = egui::FontDefinitions::default();
-        let mut changed = false;
-        if let Ok(data) = fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-            fonts.font_data.insert("segoe-ui".into(), egui::FontData::from_owned(data));
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe-ui".into());
-            changed = true;
-        }
-        if let Ok(data) = fs::read(r"C:\Windows\Fonts\consola.ttf") {
-            fonts.font_data.insert("consolas".into(), egui::FontData::from_owned(data));
-            fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "consolas".into());
-            changed = true;
-        }
-        if changed { ctx.set_fonts(fonts); }
-    }
+    pub fn run(){unsafe{
+        SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
+        let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};RegisterClassW(&wc);
+        let no_seed=std::env::args().any(|a|a=="--no-seed-tabs");let tabs=if no_seed{vec![Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false}]}else{initial_docs()};let active=tabs.len()-1;
+        APP=Some(App{hwnd:null_mut(),editor:null_mut(),edit_font:null_mut(),edit_brush:null_mut(),tabs,active,status:String::new(),show_status:true,word_wrap:true,scroll:0});
+        let hwnd=CreateWindowExW(0,class.as_ptr(),wide("Custom Notepad").as_ptr(),WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_VISIBLE,100,100,1280,760,null_mut(),null_mut(),inst,null_mut());ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);SetFocus(APP.as_ref().unwrap().editor);
+        let mut msg=MSG{hwnd:null_mut(),message:0,wParam:0,lParam:0,time:0,pt:POINT::default(),lPrivate:0};while GetMessageW(&mut msg,null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
+    }}
 }
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size(Vec2::new(1280.0, 720.0)).with_min_inner_size(Vec2::new(640.0, 420.0)).with_title("Custom Notepad").with_decorations(false).with_resizable(true), ..Default::default() };
-    let args = std::env::args().collect::<Vec<_>>();
-    let seed_tabs = !args.iter().any(|arg| arg == "--no-seed-tabs");
-    eframe::run_native("Custom Notepad", options, Box::new(move |cc| {
-        configure_fonts(&cc.egui_ctx);
-        let mut app = Notepad::default();
-        if seed_tabs {
-            app.docs.clear();
-            for title in ["-datab", ".NET tr", "AI Skil", "promp", "Most c", "google", "need t", "the FR", "FDR fo", "DEC-0'", "check", "1 know", "after e", "Your c"] {
-                app.docs.push(Document { title: title.into(), text: title.into(), path: None, saved_text: String::new() });
-            }
-            app.docs.push(Document::new());
-            app.active = app.docs.len() - 1;
-        }
-        Ok(Box::new(app))
-    }))
-}
+#[cfg(windows)] fn main(){win32::run();}
