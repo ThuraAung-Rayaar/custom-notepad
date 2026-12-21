@@ -217,16 +217,13 @@ mod win32 {
         match msg {
             WM_GETMINMAXINFO=>{let info=&mut *(lp as *mut MINMAXINFO);let monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);let mut mi=MONITORINFO{cbSize:size_of::<MONITORINFO>() as u32,rcMonitor:RECT::default(),rcWork:RECT::default(),dwFlags:0};if !monitor.is_null()&&GetMonitorInfoW(monitor,&mut mi)!=0{info.ptMaxPosition=POINT{x:mi.rcWork.left-mi.rcMonitor.left,y:mi.rcWork.top-mi.rcMonitor.top};info.ptMaxSize=POINT{x:mi.rcWork.right-mi.rcWork.left,y:mi.rcWork.bottom-mi.rcWork.top};}0}
             WM_CREATE=>{
-                startup_trace("WM_CREATE entered");
-                let rich_edit_module=LoadLibraryW(wide("Msftedit.dll").as_ptr());
-                let mut editor=if !rich_edit_module.is_null(){CreateWindowExW(0,wide("RICHEDIT50W").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_AUTOVSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut())}else{null_mut()};
-                if editor.is_null(){editor=CreateWindowExW(0,wide("EDIT").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());}
-                if editor.is_null(){startup_trace("Both RichEdit50W and EDIT control creation failed");return -1;}
-                startup_trace(if rich_edit_module.is_null(){"Created fallback EDIT control"}else{"Created RichEdit50W control"});
-                startup_trace("Applying RichEdit target device and background");if !rich_edit_module.is_null(){SendMessageW(editor,EM_SETTARGETDEVICE,0,0);SendMessageW(editor,EM_SETBKGNDCOLOR,0,COLOR_EDIT_BG as isize);}
+                startup_trace("WM_CREATE entered; creating plain Win32 EDIT control");
+                // Use the built-in EDIT control for a dependable launch path. Without ES_AUTOHSCROLL it soft-wraps paragraphs to its client width.
+                let editor=CreateWindowExW(0,wide("EDIT").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_AUTOVSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());
+                if editor.is_null(){startup_trace("EDIT control creation failed");return -1;}
+                startup_trace("Created plain EDIT control");
                 startup_trace("Creating and assigning editor font");let face=wide("Consolas");let font=CreateFontW(-15,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());SendMessageW(editor,WM_SETFONT,font as usize,1);
-                startup_trace("Installing editor message subclass");let old_proc=SetWindowLongPtrW(editor,GWLP_WNDPROC,editor_proc as *const () as isize);
-                startup_trace("Recording editor handles");if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.old_edit_proc=old_proc;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
+                startup_trace("Recording editor handles");if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.old_edit_proc=0;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
                 startup_trace("Applying DWM attributes");let dark: i32=1;DwmSetWindowAttribute(hwnd,20,&dark as *const _ as *const c_void,size_of::<i32>() as u32);
                 let rounded: i32=2;DwmSetWindowAttribute(hwnd,33,&rounded as *const _ as *const c_void,size_of::<i32>() as u32);
                 startup_trace("Laying out initial window");layout(hwnd);startup_trace("WM_CREATE completed");0
@@ -243,7 +240,7 @@ mod win32 {
                     1011=>{let a=APP.as_mut().unwrap();if a.tabs[a.active].dirty{a.status="Save this tab before closing".into();}else if a.tabs.len()>1{a.tabs.remove(a.active);a.active=a.active.min(a.tabs.len()-1);SetWindowTextW(a.editor,wide(&a.tabs[a.active].text).as_ptr());}else{SetWindowTextW(a.editor,wide("").as_ptr());a.tabs[0]=Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false};}InvalidateRect(hwnd,null(),1);}
                     1013=>{PostMessageW(hwnd,WM_CLOSE,0,0);},
                     1202=>{let a=APP.as_mut().unwrap();a.show_status=!a.show_status;layout(hwnd);InvalidateRect(hwnd,null(),1);}
-                    1203=>{let a=APP.as_mut().unwrap();a.word_wrap=!a.word_wrap;SendMessageW(a.editor,EM_SETTARGETDEVICE,0,if a.word_wrap{0}else{1});layout(hwnd);InvalidateRect(hwnd,null(),1);}
+                    1203=>{let a=APP.as_mut().unwrap();a.word_wrap=!a.word_wrap;layout(hwnd);InvalidateRect(hwnd,null(),1);}
                     1104=>{SendMessageW(a_editor(),0x0302,0,0);},
                     _=>{let a=APP.as_mut().unwrap();a.status="This menu command is a visual shell in the current native-window phase".into();InvalidateRect(hwnd,null(),1);}
                 }0
@@ -295,9 +292,7 @@ mod win32 {
     #[link(name="user32")] extern "system" {fn IsZoomed(hwnd:HWND)->BOOL;}
 
     pub fn run(){unsafe{
-        let entry_message=wide("ENTRY CHECK: Custom Notepad.exe has started and reached Rust main(). Click OK to continue launching the application window.");
-        MessageBoxW(null_mut(),entry_message.as_ptr(),wide("Custom Notepad — Entry Check").as_ptr(),0x40);
-        startup_trace("Process entered win32::run; entry-check dialog was acknowledged");
+        startup_trace("Process entered win32::run");
         SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
         let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};if RegisterClassW(&wc)==0{let e=GetLastError();let message=wide(&format!("Could not register the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}
         let no_seed=std::env::args().any(|a|a=="--no-seed-tabs");let tabs=if no_seed{vec![Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false}]}else{initial_docs()};let active=tabs.len()-1;
