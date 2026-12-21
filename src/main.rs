@@ -77,7 +77,7 @@ impl eframe::App for Notepad {
         if ctrl && ctx.input(|i| i.key_pressed(Key::Minus)) { self.zoom = (self.zoom - 0.1).max(0.6); }
         if ctrl && ctx.input(|i| i.key_pressed(Key::Num0)) { self.zoom = 1.0; }
 
-        egui::TopBottomPanel::top("tabs").exact_height(42.0).frame(egui::Frame::default().fill(BAR)).show(ctx, |ui| {
+        egui::TopBottomPanel::top("tabs").exact_height(42.0).frame(egui::Frame::none().fill(BAR)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(RichText::new("▤").color(Color32::from_rgb(80,190,220)).size(20.0));
                 ui.separator();
@@ -104,7 +104,7 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::TopBottomPanel::top("ribbon").exact_height(40.0).frame(egui::Frame::default().fill(Color32::from_rgb(43,43,43))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("ribbon").exact_height(40.0).frame(egui::Frame::none().fill(Color32::from_rgb(43,43,43))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New tab       Ctrl+N").clicked() { self.new_tab(); ui.close_menu(); }
@@ -134,7 +134,7 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::TopBottomPanel::bottom("status").exact_height(31.0).frame(egui::Frame::default().fill(BAR)).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("status").exact_height(31.0).frame(egui::Frame::none().fill(BAR)).show(ctx, |ui| {
             let doc = &self.docs[self.active];
             let chars = doc.text.chars().count();
             let line_count = doc.text.lines().count().max(1);
@@ -150,7 +150,7 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::default().fill(BG).inner_margin(egui::Margin { left: 15, right: 15, top: 7, bottom: 5 })).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 15, right: 15, top: 7, bottom: 5 })).show(ctx, |ui| {
             let doc = &mut self.docs[self.active];
             let font = FontId::monospace(16.0 * self.zoom);
             let out = ui.add_sized(ui.available_size(), TextEdit::multiline(&mut doc.text).id(egui::Id::new("editor")).font(font).desired_width(f32::INFINITY).frame(false).text_color(FG).hint_text(""));
