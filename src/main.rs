@@ -150,7 +150,7 @@ impl eframe::App for Notepad {
                 });
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 15, right: 15, top: 7, bottom: 5 })).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin { left: 15.0, right: 15.0, top: 7.0, bottom: 5.0 })).show(ctx, |ui| {
             let doc = &mut self.docs[self.active];
             let font = FontId::monospace(16.0 * self.zoom);
             let out = ui.add_sized(ui.available_size(), TextEdit::multiline(&mut doc.text).id(egui::Id::new("editor")).font(font).desired_width(f32::INFINITY).frame(false).text_color(FG).hint_text(""));
