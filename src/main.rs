@@ -64,7 +64,7 @@ mod win32 {
     #[link(name="gdi32")]
     extern "system" {
         fn CreateSolidBrush(color: DWORD) -> HBRUSH; fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
-        fn SetBkMode(dc: HDC, mode: i32) -> i32; fn SetTextColor(dc: HDC, color: DWORD) -> DWORD;
+        fn SetBkMode(dc: HDC, mode: i32) -> i32; fn SetBkColor(dc: HDC, color: DWORD) -> DWORD; fn SetTextColor(dc: HDC, color: DWORD) -> DWORD;
         fn DrawTextW(dc: HDC, text: *const u16, len: i32, rect: *mut RECT, format: UINT) -> i32;
         fn CreatePen(style: i32, width: i32, color: DWORD) -> HGDIOBJ; fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
         fn MoveToEx(dc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL; fn LineTo(dc: HDC, x: i32, y: i32) -> BOOL;
@@ -160,7 +160,7 @@ mod win32 {
     fn create_view_menu()->HMENU {unsafe{let m=CreatePopupMenu();menu_item(m,"Zoom",1201);menu_item(m,"Status bar",1202);menu_item(m,"Word wrap",1203);menu_item(m,"Markdown",1204);m}}
     unsafe fn menu_item(m:HMENU,s:&str,id:usize){let t=wide(s);AppendMenuW(m,MF_STRING,id,t.as_ptr());}
     unsafe fn separator(m:HMENU){AppendMenuW(m,MF_SEPARATOR,0,null());}
-    unsafe fn popup(hwnd:HWND,m:HMENU){let mut p=POINT::default();GetCursorPos(&mut p);SetForegroundWindow(hwnd);let id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_LEFTALIGN,p.x,p.y,0,hwnd,null());DestroyMenu(m);if id!=0{PostMessageW(hwnd,WM_COMMAND,id,0);}}
+    unsafe fn popup(hwnd:HWND,m:HMENU){let mut p=POINT::default();GetCursorPos(&mut p);SetForegroundWindow(hwnd);let id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_LEFTALIGN,p.x,p.y,0,hwnd,null());DestroyMenu(m);if id!=0{PostMessageW(hwnd,WM_COMMAND,id as usize,0);}}
 
     unsafe fn choose_file(hwnd:HWND,save:bool)->Option<PathBuf>{
         let filter=wide("Text files (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0All files (*.*)\0*.*\0\0");let mut path=vec![0u16;32768];let mut title=wide("");let mut ofn:OPENFILENAMEW=std::mem::zeroed();ofn.lStructSize=size_of::<OPENFILENAMEW>() as u32;ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter.as_ptr();ofn.lpstrFile=path.as_mut_ptr();ofn.nMaxFile=path.len() as u32;ofn.lpstrFileTitle=title.as_mut_ptr();ofn.nMaxFileTitle=title.len() as u32;ofn.Flags=OFN_PATHMUSTEXIST|if save{OFN_OVERWRITEPROMPT}else{OFN_FILEMUSTEXIST};let ok=if save{GetSaveFileNameW(&mut ofn)}else{GetOpenFileNameW(&mut ofn)};if ok==0{None}else{let n=path.iter().position(|x|*x==0).unwrap_or(path.len());Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))}
