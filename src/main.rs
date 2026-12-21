@@ -132,6 +132,7 @@ mod win32 {
     const TITLE_H: i32=38; const TOOL_H: i32=40; const STATUS_H: i32=28; const APP_ID: u16=1; const EDIT_ID: usize=100;
 
     fn wide(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() }
+    fn startup_trace(message:&str){use std::io::Write;let path=std::env::temp_dir().join("custom-notepad-startup.log");if let Ok(mut f)=fs::OpenOptions::new().create(true).append(true).open(path){let _=writeln!(f,"{message}");}}
     fn rgb(r:u8,g:u8,b:u8)->DWORD { (r as DWORD)|((g as DWORD)<<8)|((b as DWORD)<<16) }
     fn text(dc:HDC,s:&str,x:i32,y:i32,w:i32,h:i32,color:DWORD,size:i32,bold:bool) {
         unsafe { SetTextColor(dc,color); let face=wide("Segoe UI"); let font=CreateFontW(-size,0,0,0,if bold {600}else{400},0,0,0,1,0,0,5,0,face.as_ptr()); let old=SelectObject(dc,font); let mut r=RECT{left:x,top:y,right:x+w,bottom:y+h}; let t=wide(s); DrawTextW(dc,t.as_ptr(),-1,&mut r,0x00000020|0x00000004); SelectObject(dc,old); DeleteObject(font); }
@@ -216,10 +217,12 @@ mod win32 {
         match msg {
             WM_GETMINMAXINFO=>{let info=&mut *(lp as *mut MINMAXINFO);let monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);let mut mi=MONITORINFO{cbSize:size_of::<MONITORINFO>() as u32,rcMonitor:RECT::default(),rcWork:RECT::default(),dwFlags:0};if !monitor.is_null()&&GetMonitorInfoW(monitor,&mut mi)!=0{info.ptMaxPosition=POINT{x:mi.rcWork.left-mi.rcMonitor.left,y:mi.rcWork.top-mi.rcMonitor.top};info.ptMaxSize=POINT{x:mi.rcWork.right-mi.rcWork.left,y:mi.rcWork.bottom-mi.rcWork.top};}0}
             WM_CREATE=>{
+                startup_trace("WM_CREATE entered");
                 let rich_edit_module=LoadLibraryW(wide("Msftedit.dll").as_ptr());
                 let mut editor=if !rich_edit_module.is_null(){CreateWindowExW(0,wide("RICHEDIT50W").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_AUTOVSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut())}else{null_mut()};
                 if editor.is_null(){editor=CreateWindowExW(0,wide("EDIT").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());}
-                if editor.is_null(){return -1;}
+                if editor.is_null(){startup_trace("Both RichEdit50W and EDIT control creation failed");return -1;}
+                startup_trace(if rich_edit_module.is_null(){"Created fallback EDIT control"}else{"Created RichEdit50W control"});
                 if !rich_edit_module.is_null(){SendMessageW(editor,EM_SETTARGETDEVICE,0,0);SendMessageW(editor,EM_SETBKGNDCOLOR,0,COLOR_EDIT_BG as isize);}
                 let face=wide("Consolas");let font=CreateFontW(-15,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());SendMessageW(editor,WM_SETFONT,font as usize,1);
                 let old_proc=SetWindowLongPtrW(editor,GWLP_WNDPROC,editor_proc as *const () as isize);
@@ -292,11 +295,12 @@ mod win32 {
     #[link(name="user32")] extern "system" {fn IsZoomed(hwnd:HWND)->BOOL;}
 
     pub fn run(){unsafe{
+        startup_trace("Process entered win32::run");
         SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
         let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};if RegisterClassW(&wc)==0{let e=GetLastError();let message=wide(&format!("Could not register the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}
         let no_seed=std::env::args().any(|a|a=="--no-seed-tabs");let tabs=if no_seed{vec![Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false}]}else{initial_docs()};let active=tabs.len()-1;
         APP=Some(App{hwnd:null_mut(),editor:null_mut(),scrollbar:null_mut(),edit_font:null_mut(),edit_brush:null_mut(),old_edit_proc:0,dragging_scroll:false,drag_offset:0,wheel_remainder:0,tabs,active,status:String::new(),show_status:true,word_wrap:true,formatted:true,scroll:0});
-        let hwnd=CreateWindowExW(0,class.as_ptr(),wide("Custom Notepad").as_ptr(),WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_VISIBLE,100,100,1280,760,null_mut(),null_mut(),inst,null_mut());if hwnd.is_null(){let e=GetLastError();let message=wide(&format!("Could not create the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);SetFocus(APP.as_ref().unwrap().editor);
+        startup_trace("Creating main window");let hwnd=CreateWindowExW(0,class.as_ptr(),wide("Custom Notepad").as_ptr(),WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_VISIBLE,100,100,1280,760,null_mut(),null_mut(),inst,null_mut());if hwnd.is_null(){let e=GetLastError();let message=wide(&format!("Could not create the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}startup_trace("Main window created; showing window");ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);SetFocus(APP.as_ref().unwrap().editor);startup_trace("Entering Win32 message loop");
         let mut msg=MSG{hwnd:null_mut(),message:0,wParam:0,lParam:0,time:0,pt:POINT::default(),lPrivate:0};while GetMessageW(&mut msg,null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
     }}
 }
