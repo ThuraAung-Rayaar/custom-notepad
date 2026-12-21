@@ -210,7 +210,7 @@ mod win32 {
                 0
             }
             WM_KEYDOWN=>{
-                let ctrl=(GetKeyState(0x11)&0x8000)!=0;
+                let ctrl=((GetKeyState(0x11) as u16)&0x8000)!=0;
                 if ctrl {match wp as u32{0x4e=>{PostMessageW(hwnd,WM_COMMAND,1001,0);return 0;},0x4f=>{PostMessageW(hwnd,WM_COMMAND,1004,0);return 0;},0x53=>{PostMessageW(hwnd,WM_COMMAND,1006,0);return 0;},0x57=>{PostMessageW(hwnd,WM_COMMAND,1011,0);return 0;},_=>{}}}
                 DefWindowProcW(hwnd,msg,wp,lp)
             }
