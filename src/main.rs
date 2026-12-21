@@ -28,7 +28,7 @@ fn draw_glyph(painter: &egui::Painter, rect: egui::Rect, glyph: Glyph, c: Color3
         Glyph::Plus => { line(Pos2::new(center.x-r*0.7,center.y),Pos2::new(center.x+r*0.7,center.y)); line(Pos2::new(center.x,center.y-r*0.7),Pos2::new(center.x,center.y+r*0.7)); }
         Glyph::Close => { line(Pos2::new(center.x-r*0.55,center.y-r*0.55),Pos2::new(center.x+r*0.55,center.y+r*0.55)); line(Pos2::new(center.x+r*0.55,center.y-r*0.55),Pos2::new(center.x-r*0.55,center.y+r*0.55)); }
         Glyph::Dot => { painter.circle_filled(center, r*0.20, c); }
-        Glyph::Minimize => line(Pos2::new(center.x-r*0.65,center.y+r*0.3),Pos2::new(center.x+r*0.65,center.y+r*0.3)),
+        Glyph::Minimize => { line(Pos2::new(center.x-r*0.65,center.y+r*0.3),Pos2::new(center.x+r*0.65,center.y+r*0.3)); },
         Glyph::Maximize => { painter.rect_stroke(egui::Rect::from_center_size(center,Vec2::splat(r*1.25)),1.0,s); }
         Glyph::Restore => { painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*0.45,center.y-r*0.45),Vec2::splat(r)),1.0,s); painter.rect_stroke(egui::Rect::from_min_size(Pos2::new(center.x-r*0.1,center.y-r*0.1),Vec2::splat(r)),1.0,s); }
         Glyph::List => { for y in [-0.55,0.0,0.55] { painter.circle_filled(Pos2::new(center.x-r*0.65,center.y+r*y),1.2,c); line(Pos2::new(center.x-r*0.35,center.y+r*y),Pos2::new(center.x+r*0.65,center.y+r*y)); } }
@@ -271,11 +271,11 @@ impl eframe::App for Notepad {
                 ui.button(RichText::new("B").strong()).on_hover_text("Bold");
                 ui.button(RichText::new("I").italics()).on_hover_text("Italic");
                 let strike = ui.button("S").on_hover_text("Strikethrough");
-                ui.painter().line_segment([Pos2::new(strike.rect.left()+5.0,strike.rect.center().y),Pos2::new(strike.rect.right()-5.0,strike.rect.center().y)],Stroke::new(1.1,FG));
+                ui.painter().line_segment([Pos2::new(strike.rect.left()+5.0,strike.rect.center().y),Pos2::new(strike.rect.right()-5.0,strike.rect.center().y)],Stroke::new(1.1_f32,FG));
                 if icon_button(ui, Glyph::Link, 28.0, "Link").clicked() { self.show_link = true; self.link_display.clear(); self.link_address.clear(); ctx.memory_mut(|m| m.request_focus(egui::Id::new("link-display"))); }
                 let table_menu = ui.menu_button("  ", |ui| {
                     ui.label("Insert table");
-                    for row in 0..5 { ui.horizontal(|ui| { for col in 0..5 { ui.add_sized(Vec2::splat(22.0), egui::Button::new(" ").stroke(Stroke::new(1.0, Color32::from_gray(90)))).on_hover_text(format!("{} x {} table", row+1, col+1)); } }); }
+                    for row in 0..5 { ui.horizontal(|ui| { for col in 0..5 { ui.add_sized(Vec2::splat(22.0), egui::Button::new(" ").stroke(Stroke::new(1.0_f32, Color32::from_gray(90)))).on_hover_text(format!("{} x {} table", row+1, col+1)); } }); }
                     ui.separator(); ui.button("Insert table"); ui.add_enabled(false, egui::Button::new("Edit table"));
                 });
                 draw_glyph(ui.painter(), table_menu.response.rect.shrink(5.0), Glyph::Table, Color32::from_rgb(225,225,225));
@@ -330,11 +330,11 @@ impl eframe::App for Notepad {
                 ui.add_space(8.0);
                 ui.label("Display text");
                 let display = ui.add(TextEdit::singleline(&mut self.link_display).id(egui::Id::new("link-display")).hint_text("Text for the link (optional)").frame(false).desired_width(f32::INFINITY));
-                if display.has_focus() { ui.painter().line_segment([display.rect.left_bottom(), display.rect.right_bottom()], egui::Stroke::new(2.0, Color32::from_rgb(168, 85, 247))); }
+                if display.has_focus() { ui.painter().line_segment([display.rect.left_bottom(), display.rect.right_bottom()], egui::Stroke::new(2.0_f32, Color32::from_rgb(168, 85, 247))); }
                 ui.add_space(12.0);
                 ui.label("Address");
                 let address = ui.add(TextEdit::singleline(&mut self.link_address).hint_text("Link to an existing webpage").frame(false).desired_width(f32::INFINITY));
-                if address.has_focus() { ui.painter().line_segment([address.rect.left_bottom(), address.rect.right_bottom()], egui::Stroke::new(2.0, Color32::from_rgb(168, 85, 247))); }
+                if address.has_focus() { ui.painter().line_segment([address.rect.left_bottom(), address.rect.right_bottom()], egui::Stroke::new(2.0_f32, Color32::from_rgb(168, 85, 247))); }
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(!self.link_address.trim().is_empty(), egui::Button::new("Insert")).clicked() {
