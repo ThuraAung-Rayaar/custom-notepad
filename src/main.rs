@@ -23,6 +23,20 @@ pub fn close_tab_indices(len: usize, active: usize, closing: usize) -> (usize, u
     let next_active = if closing < active { active - 1 } else if closing == active { active.min(new_len - 1) } else { active.min(new_len - 1) };
     (new_len, next_active)
 }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub struct UiRect { pub left:i32,pub top:i32,pub right:i32,pub bottom:i32 }
+impl UiRect { pub fn contains(self,x:i32,y:i32)->bool{x>=self.left&&x<self.right&&y>=self.top&&y<self.bottom} }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum HitTarget { Minimize,Maximize,CloseWindow,NewTab,ScrollLeft,ScrollRight,TabClose(usize),Tab(usize),Menu,CaptionDrag,Client }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct ChromeLayout { pub minimize:UiRect,pub maximize:UiRect,pub close_window:UiRect,pub new_tab:UiRect,pub scroll_left:UiRect,pub scroll_right:UiRect,pub tabs:Vec<(usize,UiRect,UiRect)> }
+impl ChromeLayout {
+ pub fn new(width:i32,tab_count:usize,scroll:usize)->Self{let c=width-138;let end=c-52;let start=65;let visible=((end-start)/78).max(1) as usize;let tabs=(scroll..tab_count.min(scroll+visible)).map(|i|{let x=start+(i-scroll) as i32*78;(i,UiRect{left:x,top:0,right:x+78,bottom:38},UiRect{left:x+56,top:8,right:x+78,bottom:30})}).collect();Self{minimize:UiRect{left:width-138,top:0,right:width-92,bottom:38},maximize:UiRect{left:width-92,top:0,right:width-46,bottom:38},close_window:UiRect{left:width-46,top:0,right:width,bottom:38},new_tab:UiRect{left:end+24,top:0,right:end+48,bottom:38},scroll_left:UiRect{left:43,top:0,right:65,bottom:38},scroll_right:UiRect{left:end,top:0,right:end+24,bottom:38},tabs}}
+ pub fn hit(&self,x:i32,y:i32)->HitTarget{if self.minimize.contains(x,y){return HitTarget::Minimize}if self.maximize.contains(x,y){return HitTarget::Maximize}if self.close_window.contains(x,y){return HitTarget::CloseWindow}if self.new_tab.contains(x,y){return HitTarget::NewTab}if self.scroll_left.contains(x,y){return HitTarget::ScrollLeft}if self.scroll_right.contains(x,y){return HitTarget::ScrollRight}for (i,tab,close) in self.tabs.iter(){if close.contains(x,y){return HitTarget::TabClose(*i)}if tab.contains(x,y){return HitTarget::Tab(*i)}}if y<38{HitTarget::CaptionDrag}else if y<78{HitTarget::Menu}else{HitTarget::Client}}
+}
+pub fn release_press(pressed:Option<HitTarget>,released:HitTarget,capture_lost:bool)->Option<HitTarget>{if capture_lost{None}else{pressed.filter(|p|*p==released)}}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)] pub enum FileAction{NewTab,CloseTab,CloseWindow,Exit}
+pub fn resolve_file_action(id:u32)->Option<FileAction>{match id{1001=>Some(FileAction::NewTab),1011=>Some(FileAction::CloseTab),1012=>Some(FileAction::CloseWindow),1013=>Some(FileAction::Exit),_=>None}}
 pub fn clamp_tab_scroll(scroll: i32, tab_count: usize, visible_tabs: usize, tab_width: i32) -> i32 {
     scroll.clamp(0, (tab_count.saturating_sub(visible_tabs) as i32 * tab_width).max(0))
 }
@@ -48,6 +62,9 @@ mod logical_position_tests {
     #[test] fn scroll_clamps_after_resize(){assert_eq!(clamp_scroll(40,0),0);assert_eq!(clamp_scroll(-2,8),0);assert_eq!(clamp_scroll(40,8),8);}
     #[test] fn tab_close_index_rules(){assert_eq!(close_tab_indices(5,3,1),(4,2));assert_eq!(close_tab_indices(5,2,4),(4,2));assert_eq!(close_tab_indices(5,2,2),(4,2));assert_eq!(close_tab_indices(5,4,4),(4,3));assert_eq!(close_tab_indices(1,0,0),(1,0));}
     #[test] fn tab_scroll_clamps_after_deletion(){assert_eq!(clamp_tab_scroll(500,3,4,78),0);assert_eq!(clamp_tab_scroll(500,12,4,78),500);}
+    #[test] fn caption_and_tab_close_hit_priority(){let l=ChromeLayout::new(1280,16,0);for (r,t) in [(l.minimize,HitTarget::Minimize),(l.maximize,HitTarget::Maximize),(l.close_window,HitTarget::CloseWindow)]{assert_eq!(l.hit(r.left,0),t);assert_eq!(l.hit(r.right-1,1),t);}assert_eq!(l.hit(l.tabs[0].2.left,10),HitTarget::TabClose(0));}
+    #[test] fn press_release_requires_same_target(){assert_eq!(release_press(Some(HitTarget::Minimize),HitTarget::CloseWindow,false),None);assert_eq!(release_press(Some(HitTarget::Minimize),HitTarget::Minimize,false),Some(HitTarget::Minimize));assert_eq!(release_press(Some(HitTarget::Minimize),HitTarget::Minimize,true),None);}
+    #[test] fn close_menu_actions_are_distinct(){assert_eq!(resolve_file_action(1011),Some(FileAction::CloseTab));assert_eq!(resolve_file_action(1012),Some(FileAction::CloseWindow));assert_eq!(resolve_file_action(1013),Some(FileAction::Exit));}
 }
 
 #[cfg(not(windows))]
@@ -102,7 +119,7 @@ mod win32 {
         fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: UINT) -> i32;
         fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
         fn SendMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
-        fn SetFocus(hwnd: HWND) -> HWND; fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
+        fn SetFocus(hwnd: HWND) -> HWND; fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL; fn DestroyWindow(hwnd: HWND) -> BOOL;
         fn GetWindowTextLengthW(hwnd: HWND) -> i32; fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
         fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
         fn CreateFontW(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: DWORD, underline: DWORD, strike: DWORD, charset: DWORD, out_precision: DWORD, clip_precision: DWORD, quality: DWORD, pitch: DWORD, face: *const u16) -> HFONT;
@@ -132,11 +149,11 @@ mod win32 {
     #[link(name="comdlg32")] extern "system" { fn GetOpenFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL; fn GetSaveFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL; }
     #[link(name="dwmapi")] extern "system" { fn DwmSetWindowAttribute(hwnd: HWND, attr: DWORD, value: *const c_void, size: DWORD) -> i32; }
 
-    const CS_HREDRAW: UINT=0x0002; const CS_VREDRAW: UINT=0x0001; const WS_POPUP: DWORD=0x80000000;
+    const CS_HREDRAW: UINT=0x0002; const CS_VREDRAW: UINT=0x0001; const CS_DBLCLKS:UINT=0x0008; const WS_POPUP: DWORD=0x80000000;
     const WS_THICKFRAME: DWORD=0x00040000; const WS_MINIMIZEBOX: DWORD=0x00020000; const WS_MAXIMIZEBOX: DWORD=0x00010000; const WS_SYSMENU: DWORD=0x00080000;
     const WS_CHILD: DWORD=0x40000000; const WS_VISIBLE: DWORD=0x10000000; const WS_VSCROLL: DWORD=0x00200000; const WS_HSCROLL: DWORD=0x00100000;
     const ES_MULTILINE: DWORD=0x0004; const ES_AUTOVSCROLL: DWORD=0x0040; const ES_AUTOHSCROLL: DWORD=0x0080;
-    const WM_CREATE: UINT=0x0001; const WM_SIZE: UINT=0x0005; const WM_SETFOCUS: UINT=0x0007; const WM_CLOSE: UINT=0x0010; const WM_DESTROY: UINT=0x0002;
+    const WM_CREATE: UINT=0x0001; const WM_SIZE: UINT=0x0005; const WM_SETFOCUS: UINT=0x0007; const WM_CLOSE: UINT=0x0010; const WM_DESTROY: UINT=0x0002; const WM_SYSCOMMAND:UINT=0x0112; const WM_SYSKEYDOWN:UINT=0x0104;
     const WM_PAINT: UINT=0x000F; const WM_COMMAND: UINT=0x0111; const WM_LBUTTONUP: UINT=0x0202; const WM_MBUTTONUP:UINT=0x0208; const WM_LBUTTONDOWN: UINT=0x0201; const WM_MOUSEMOVE: UINT=0x0200; const WM_MOUSEWHEEL: UINT=0x020A; const WM_NCHITTEST: UINT=0x0084; const WM_GETMINMAXINFO: UINT=0x0024; const WM_CTLCOLOREDIT: UINT=0x0133;
     const WM_KEYDOWN: UINT=0x0100; const WM_KEYUP: UINT=0x0101; const WM_CAPTURECHANGED: UINT=0x0215; const EN_CHANGE: usize=0x0300; const EM_GETSEL: UINT=0x00B0; const EM_EXGETSEL: UINT=0x0434; const EM_LINEFROMCHAR: UINT=0x00C9; const EM_LINEINDEX: UINT=0x00BB; const EM_SETSEL: UINT=0x00B1; const WM_SETFONT: UINT=0x0030;
     const EM_SETRECT: UINT=0x00B3; const EM_LINESCROLL: UINT=0x00B6; const EM_SETTARGETDEVICE: UINT=0x0448; const EM_GETLINECOUNT: UINT=0x00BA; const EM_GETFIRSTVISIBLELINE: UINT=0x00CE; const EM_SETBKGNDCOLOR: UINT=0x0443; const EM_SETTEXTMODE: UINT=0x0459; const TM_PLAINTEXT: WPARAM=1;
@@ -164,7 +181,7 @@ mod win32 {
     #[derive(Clone)] struct Doc { id:u64, title:String, text:String, path:Option<PathBuf>, dirty:bool, markdown:bool, sel_start:usize, sel_end:usize, scroll_x:i32, scroll_y:i32, encoding:String, line_ending:String }
     static mut NEXT_TAB_ID:u64=1;
     fn new_doc(title:String,text:String,path:Option<PathBuf>,dirty:bool)->Doc{unsafe{let id=NEXT_TAB_ID;NEXT_TAB_ID=NEXT_TAB_ID.wrapping_add(1).max(1);Doc{id,title,text,path,dirty,markdown:false,sel_start:0,sel_end:0,scroll_x:0,scroll_y:0,encoding:"UTF-8".into(),line_ending:"Windows (CRLF)".into()}}}
-    struct App { hwnd:HWND, editor:HWND, scrollbar:HWND, edit_font:HFONT, edit_brush:HBRUSH, old_edit_proc:isize, dragging_scroll:bool, drag_offset:i32, wheel_remainder:i32, tab_wheel_remainder:i32, tabs:Vec<Doc>, active:usize, status:String, show_status:bool, word_wrap:bool, formatted:bool, scroll:usize, loading:bool }
+    struct App { hwnd:HWND, editor:HWND, scrollbar:HWND, edit_font:HFONT, edit_brush:HBRUSH, old_edit_proc:isize, dragging_scroll:bool, drag_offset:i32, wheel_remainder:i32, tab_wheel_remainder:i32, tabs:Vec<Doc>, active:usize, status:String, show_status:bool, word_wrap:bool, formatted:bool, scroll:usize, loading:bool, pressed:Option<HitTarget>, middle_pressed_tab:Option<usize> }
     static mut APP: Option<App> = None;
 
     fn initial_docs() -> Vec<Doc> {
@@ -172,40 +189,41 @@ mod win32 {
         let mut v=labels.iter().map(|s| new_doc((*s).into(),String::new(),None,false)).collect::<Vec<_>>();
         v.push(new_doc("Untitled".into(),String::new(),None,false));v
     }
-    fn update_document() {
+    fn update_document(mark_dirty:bool) {
         unsafe {
-            if let Some(a)=APP.as_mut() { if a.editor.is_null(){return;} let len=GetWindowTextLengthW(a.editor);let mut b=vec![0u16;(len+1) as usize];GetWindowTextW(a.editor,b.as_mut_ptr(),len+1);let value=String::from_utf16_lossy(&b[..len as usize]);let doc=&mut a.tabs[a.active];doc.text=value;if !a.loading{doc.dirty=true;}if doc.path.is_none(){let line=doc.text.lines().next().unwrap_or("Untitled");doc.title=line.chars().take(6).collect();} }
+            if let Some(a)=APP.as_mut() { if a.editor.is_null(){return;} let len=GetWindowTextLengthW(a.editor);let mut b=vec![0u16;(len+1) as usize];GetWindowTextW(a.editor,b.as_mut_ptr(),len+1);let value=String::from_utf16_lossy(&b[..len as usize]);let doc=&mut a.tabs[a.active];doc.text=value;if mark_dirty&&!a.loading{doc.dirty=true;}if doc.path.is_none(){let line=doc.text.lines().next().unwrap_or("Untitled");doc.title=line.chars().take(6).collect();} }
         }
     }
     unsafe fn snapshot_active(){if let Some(a)=APP.as_mut(){if a.editor.is_null()||a.tabs.is_empty(){return;}let mut s=0usize;let mut e=0usize;SendMessageW(a.editor,EM_GETSEL,&mut s as *mut usize as usize,&mut e as *mut usize as isize);a.tabs[a.active].sel_start=s;a.tabs[a.active].sel_end=e;a.tabs[a.active].scroll_y=SendMessageW(a.editor,EM_GETFIRSTVISIBLELINE,0,0) as i32;}}
     unsafe fn show_tab(hwnd:HWND,index:usize){let (editor,text,s,e,scroll,markdown)={let a=APP.as_mut().unwrap();if index>=a.tabs.len(){return;}a.active=index;let d=&a.tabs[index];(a.editor,d.text.clone(),d.sel_start,d.sel_end,d.scroll_y,d.markdown)};if let Some(a)=APP.as_mut(){a.loading=true;a.formatted=markdown;}SetWindowTextW(editor,wide(&text).as_ptr());SendMessageW(editor,EM_SETSEL,s,e as isize);SendMessageW(editor,EM_LINESCROLL,0,scroll as isize);if let Some(a)=APP.as_mut(){a.loading=false;}SetFocus(editor);InvalidateRect(hwnd,null(),1);}
     unsafe fn activate_tab(hwnd:HWND,index:usize){snapshot_active();show_tab(hwnd,index);}
     unsafe fn create_tab(hwnd:HWND){snapshot_active();let index={let a=APP.as_mut().unwrap();a.tabs.push(new_doc("Untitled".into(),String::new(),None,false));a.tabs.len()-1};let mut r=RECT::default();GetClientRect(hwnd,&mut r);let visible=((r.right-65-(r.right-138-52))/78).max(1) as usize;if let Some(a)=APP.as_mut(){a.scroll=index.saturating_sub(visible-1);}activate_tab(hwnd,index);}
-    unsafe fn close_tab_at(hwnd:HWND,index:usize){let (dirty,len,active)=match APP.as_ref(){Some(a) if index<a.tabs.len()=>(a.tabs[index].dirty,a.tabs.len(),a.active),_=>return};if dirty{let answer=MessageBoxW(hwnd,wide("This tab has unsaved edits. Save is not available yet. Discard edits and close this tab?").as_ptr(),wide("Close tab").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return;}}snapshot_active();let next=close_tab_indices(len,active,index).1;if let Some(a)=APP.as_mut(){if len==1{a.tabs[0]=new_doc("Untitled".into(),String::new(),None,false);a.active=0;}else{a.tabs.remove(index);a.active=next.min(a.tabs.len()-1);}a.scroll=a.scroll.min(a.tabs.len().saturating_sub(1));}show_tab(hwnd,APP.as_ref().unwrap().active);}
+    unsafe fn request_exit(hwnd:HWND){PostMessageW(hwnd,WM_CLOSE,0,0);}
+    unsafe fn close_tab(hwnd:HWND,index:usize){update_document(false);snapshot_active();let (dirty,len,active)=match APP.as_ref(){Some(a) if index<a.tabs.len()=>(a.tabs[index].dirty,a.tabs.len(),a.active),_=>return};if dirty{let answer=MessageBoxW(hwnd,wide("This tab has unsaved edits. Save is not available yet. Discard edits and close this tab?").as_ptr(),wide("Close tab").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return;}}snapshot_active();let next=close_tab_indices(len,active,index).1;if let Some(a)=APP.as_mut(){if len==1{a.tabs[0]=new_doc("Untitled".into(),String::new(),None,false);a.active=0;}else{a.tabs.remove(index);a.active=next.min(a.tabs.len()-1);}a.scroll=a.scroll.min(a.tabs.len().saturating_sub(1));}show_tab(hwnd,APP.as_ref().unwrap().active);}
 
     fn layout(hwnd:HWND) {
         unsafe { let mut r=RECT::default();GetClientRect(hwnd,&mut r);if let Some(a)=APP.as_mut(){let visible=((r.right-65-(r.right-138-52))/78).max(1) as usize;if a.tabs.len()<=visible{a.scroll=0;}else{a.scroll=a.scroll.min(a.tabs.len()-visible);if a.active<a.scroll{a.scroll=a.active;}else if a.active>=a.scroll+visible{a.scroll=a.active-visible+1;}}if !a.editor.is_null(){MoveWindow(a.editor,0,TITLE_H+TOOL_H,r.right,r.bottom-TITLE_H-TOOL_H-if a.show_status{28}else{0},1);SendMessageW(a.editor,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,((18u32<<16)|18) as isize);let mut inset=RECT{left:18,top:16,right:(r.right-18).max(18),bottom:(r.bottom-(if a.show_status{28}else{0})-12).max(16)};SendMessageW(a.editor,EM_SETRECT,0,&mut inset as *mut RECT as isize);}} }
     }
     unsafe fn paint(hwnd:HWND) {
-        let mut ps=PAINTSTRUCT{hdc:null_mut(),fErase:0,rcPaint:RECT::default(),fRestore:0,fIncUpdate:0,rgbReserved:[0;32]}; let dc=BeginPaint(hwnd,&mut ps);let original_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));let mut r=RECT::default();GetClientRect(hwnd,&mut r);let width=r.right;
+        let mut ps=PAINTSTRUCT{hdc:null_mut(),fErase:0,rcPaint:RECT::default(),fRestore:0,fIncUpdate:0,rgbReserved:[0;32]}; let dc=BeginPaint(hwnd,&mut ps);let original_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));let mut r=RECT::default();GetClientRect(hwnd,&mut r);let width=r.right;let (tab_count,tab_scroll)=APP.as_ref().map(|a|(a.tabs.len(),a.scroll)).unwrap_or((0,0));let chrome=ChromeLayout::new(width,tab_count,tab_scroll);
         SetBkMode(dc,1); fill(dc,0,0,width,r.bottom,rgb(39,39,39)); fill(dc,0,0,width,TITLE_H,rgb(28,28,28)); fill(dc,0,TITLE_H,width,TOOL_H,rgb(39,39,39));
         // App page icon, tab scroll controls, and a titlebar tab for each open document.
         box_rect(dc,13,10,13,16,rgb(70,190,220));line(dc,16,15,23,15,rgb(70,190,220),1);line(dc,16,19,23,19,rgb(70,190,220),1);
         let start_x=65; let caption_x=width-138; let tab_end=caption_x-52; let tab_width=78; let visible=((tab_end-start_x)/tab_width).max(1) as usize;
         if let Some(a)=APP.as_ref(){
-            for (i,d) in a.tabs.iter().enumerate().skip(a.scroll).take(visible){let x=start_x+(i-a.scroll) as i32*tab_width;if i==a.active{fill(dc,x,2,tab_width,TITLE_H-2,rgb(39,39,39));}
+            for (i,d) in a.tabs.iter().enumerate().skip(a.scroll).take(visible){let x=chrome.tabs.iter().find(|(index,_,_)|*index==i).map(|(_,rect,_)|rect.left).unwrap_or(start_x+(i-a.scroll) as i32*tab_width);if i==a.active{fill(dc,x,2,tab_width,TITLE_H-2,rgb(39,39,39));}
                 text(dc,&d.title,x+7,7,52,21,if i==a.active{rgb(245,245,245)}else{rgb(160,160,160)},12,false);
                 line(dc,x+61,15,x+67,21,if i==a.active{rgb(235,235,235)}else{rgb(150,150,150)},1);line(dc,x+67,15,x+61,21,if i==a.active{rgb(235,235,235)}else{rgb(150,150,150)},1);
                 line(dc,x+tab_width-1,9,x+tab_width-1,27,rgb(55,55,55),1);
             }
         }
         // Tab scrolling/new-tab controls and native window commands share the tab row.
-        line(dc,49,13,44,18,rgb(205,205,205),1);line(dc,44,18,49,23,rgb(205,205,205),1);
-        line(dc,tab_end+7,13,tab_end+12,18,rgb(205,205,205),1);line(dc,tab_end+12,18,tab_end+7,23,rgb(205,205,205),1);
-        let plus_x=tab_end+24;line(dc,plus_x+5,18,plus_x+17,18,rgb(220,220,220),1);line(dc,plus_x+11,12,plus_x+11,24,rgb(220,220,220),1);
-        line(dc,caption_x+16,18,caption_x+30,18,rgb(220,220,220),1);
-        box_rect(dc,caption_x+61,11,12,12,rgb(220,220,220));
-        line(dc,width-29,12,width-17,24,rgb(220,220,220),1);line(dc,width-17,12,width-29,24,rgb(220,220,220),1);
+        line(dc,chrome.scroll_left.left+6,13,chrome.scroll_left.left+1,18,rgb(205,205,205),1);line(dc,chrome.scroll_left.left+1,18,chrome.scroll_left.left+6,23,rgb(205,205,205),1);
+        line(dc,chrome.scroll_right.left+7,13,chrome.scroll_right.left+12,18,rgb(205,205,205),1);line(dc,chrome.scroll_right.left+12,18,chrome.scroll_right.left+7,23,rgb(205,205,205),1);
+        let plus_x=chrome.new_tab.left;line(dc,plus_x+5,18,plus_x+17,18,rgb(220,220,220),1);line(dc,plus_x+11,12,plus_x+11,24,rgb(220,220,220),1);
+        line(dc,chrome.minimize.left+16,18,chrome.minimize.left+30,18,rgb(220,220,220),1);
+        if IsZoomed(hwnd)!=0{box_rect(dc,chrome.maximize.left+18,9,10,10,rgb(220,220,220));box_rect(dc,chrome.maximize.left+14,14,10,10,rgb(220,220,220));}else{box_rect(dc,chrome.maximize.left+15,11,12,12,rgb(220,220,220));}
+        line(dc,chrome.close_window.left+17,12,chrome.close_window.left+29,24,rgb(220,220,220),1);line(dc,chrome.close_window.left+29,12,chrome.close_window.left+17,24,rgb(220,220,220),1);
         // Main menu and toolbar row.
         text(dc,"File",12,TITLE_H+7,35,22,rgb(238,238,238),14,false);text(dc,"Edit",58,TITLE_H+7,35,22,rgb(238,238,238),14,false);text(dc,"View",105,TITLE_H+7,42,22,rgb(238,238,238),14,false);
         text(dc,"H1",width/2-190,TITLE_H+7,24,22,rgb(238,238,238),13,false);line(dc,width/2-157,TITLE_H+14,width/2-153,TITLE_H+18,rgb(210,210,210),1);line(dc,width/2-153,TITLE_H+18,width/2-149,TITLE_H+14,rgb(210,210,210),1);
@@ -239,9 +257,10 @@ mod win32 {
     unsafe fn choose_file(hwnd:HWND,save:bool)->Option<PathBuf>{
         let filter=wide("Text files (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0All files (*.*)\0*.*\0\0");let mut path=vec![0u16;32768];let mut title=wide("");let mut ofn:OPENFILENAMEW=std::mem::zeroed();ofn.lStructSize=size_of::<OPENFILENAMEW>() as u32;ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter.as_ptr();ofn.lpstrFile=path.as_mut_ptr();ofn.nMaxFile=path.len() as u32;ofn.lpstrFileTitle=title.as_mut_ptr();ofn.nMaxFileTitle=title.len() as u32;ofn.Flags=OFN_PATHMUSTEXIST|if save{OFN_OVERWRITEPROMPT}else{OFN_FILEMUSTEXIST};let ok=if save{GetSaveFileNameW(&mut ofn)}else{GetOpenFileNameW(&mut ofn)};if ok==0{None}else{let n=path.iter().position(|x|*x==0).unwrap_or(path.len());Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))}
     }
-    unsafe fn save_active(hwnd:HWND,save_as:bool){update_document();let active=APP.as_ref().unwrap().active;let existing=APP.as_ref().unwrap().tabs[active].path.clone();let path=if save_as||existing.is_none(){choose_file(hwnd,true)}else{existing};if let Some(path)=path{let data=APP.as_ref().unwrap().tabs[active].text.clone();match fs::write(&path,data){Ok(())=>{let a=APP.as_mut().unwrap();a.tabs[a.active].title=path.file_name().and_then(|p|p.to_str()).unwrap_or("Document").into();a.tabs[a.active].path=Some(path);a.tabs[a.active].dirty=false;a.status="File saved".into();},Err(e)=>APP.as_mut().unwrap().status=format!("Could not save: {e}")};InvalidateRect(hwnd,null(),1);}}
-    unsafe fn open_file(hwnd:HWND){if let Some(path)=choose_file(hwnd,false){match fs::read_to_string(&path){Ok(value)=>{let a=APP.as_mut().unwrap();let title=path.file_name().and_then(|p|p.to_str()).unwrap_or("Document").to_string();a.tabs.push(new_doc(title,value.clone(),Some(path),false));a.active=a.tabs.len()-1;SetWindowTextW(a.editor,wide(&value).as_ptr());a.status="File opened".into();},Err(e)=>APP.as_mut().unwrap().status=format!("Could not open: {e}")};InvalidateRect(hwnd,null(),1);}}
+    unsafe fn save_active(hwnd:HWND,save_as:bool){update_document(false);let active=APP.as_ref().unwrap().active;let existing=APP.as_ref().unwrap().tabs[active].path.clone();let path=if save_as||existing.is_none(){choose_file(hwnd,true)}else{existing};if let Some(path)=path{let data=APP.as_ref().unwrap().tabs[active].text.clone();match fs::write(&path,data){Ok(())=>{let a=APP.as_mut().unwrap();a.tabs[a.active].title=path.file_name().and_then(|p|p.to_str()).unwrap_or("Document").into();a.tabs[a.active].path=Some(path);a.tabs[a.active].dirty=false;a.status="File saved".into();},Err(e)=>APP.as_mut().unwrap().status=format!("Could not save: {e}")};InvalidateRect(hwnd,null(),1);}}
+    unsafe fn open_file(hwnd:HWND){if let Some(path)=choose_file(hwnd,false){match fs::read_to_string(&path){Ok(value)=>{let a=APP.as_mut().unwrap();let title=path.file_name().and_then(|p|p.to_str()).unwrap_or("Document").to_string();a.tabs.push(new_doc(title,value.clone(),Some(path),false));a.active=a.tabs.len()-1;a.loading=true;SetWindowTextW(a.editor,wide(&value).as_ptr());a.loading=false;a.status="File opened".into();},Err(e)=>APP.as_mut().unwrap().status=format!("Could not open: {e}")};InvalidateRect(hwnd,null(),1);}}
 
+    unsafe fn chrome_hit(hwnd:HWND,x:i32,y:i32)->HitTarget{let mut r=RECT::default();GetClientRect(hwnd,&mut r);let a=APP.as_ref().unwrap();ChromeLayout::new(r.right,a.tabs.len(),a.scroll).hit(x,y)}
     unsafe extern "system" fn wndproc(hwnd:HWND,msg:UINT,wp:WPARAM,lp:LPARAM)->LRESULT {
         match msg {
             WM_GETMINMAXINFO=>{let info=&mut *(lp as *mut MINMAXINFO);let monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);let mut mi=MONITORINFO{cbSize:size_of::<MONITORINFO>() as u32,rcMonitor:RECT::default(),rcWork:RECT::default(),dwFlags:0};if !monitor.is_null()&&GetMonitorInfoW(monitor,&mut mi)!=0{info.ptMaxPosition=POINT{x:mi.rcWork.left-mi.rcMonitor.left,y:mi.rcWork.top-mi.rcMonitor.top};info.ptMaxSize=POINT{x:mi.rcWork.right-mi.rcWork.left,y:mi.rcWork.bottom-mi.rcWork.top};}0}
@@ -264,49 +283,36 @@ mod win32 {
             WM_MOUSEWHEEL|WM_MOUSEHWHEEL=>{let mut p=POINT::default();GetCursorPos(&mut p);ScreenToClient(hwnd,&mut p);let delta=((wp>>16) as u16) as i16 as i32;let shift=(wp&4)!=0;let ctrl=(wp&8)!=0;if p.y<TITLE_H{let a=APP.as_mut().unwrap();let(n,rem)=accumulate_wheel(a.tab_wheel_remainder,delta);a.tab_wheel_remainder=rem;if n!=0{let dir=if msg==WM_MOUSEHWHEEL{n}else{-n};a.scroll=if dir<0{a.scroll.saturating_sub((-dir) as usize)}else{a.scroll.saturating_add(dir as usize)};InvalidateRect(hwnd,null(),1);}0}else if !ctrl&&(msg==WM_MOUSEWHEEL&&!shift){let(n,rem)=accumulate_wheel(APP.as_ref().unwrap().wheel_remainder,delta);APP.as_mut().unwrap().wheel_remainder=rem;if n!=0{SendMessageW(a_editor(),EM_LINESCROLL,0,(-n*3) as isize);InvalidateRect(hwnd,null(),1);}0}else{0}}
             WM_COMMAND=>{
                 let id=(wp&0xffff) as u32;let code=((wp>>16)&0xffff) as usize;
-                if id as usize==EDIT_ID&&code==EN_CHANGE{update_document();InvalidateRect(hwnd,null(),1);return 0;}
+                if id as usize==EDIT_ID&&code==EN_CHANGE{update_document(true);InvalidateRect(hwnd,null(),1);return 0;}
+                if let Some(action)=resolve_file_action(id){match action{FileAction::NewTab=>create_tab(hwnd),FileAction::CloseTab=>close_tab(hwnd,APP.as_ref().unwrap().active),FileAction::CloseWindow|FileAction::Exit=>request_exit(hwnd)}return 0;}
                 match id{
-                    1001=>create_tab(hwnd),
                     1004=>open_file(hwnd),1006=>save_active(hwnd,false),1007=>save_active(hwnd,true),
-                    1011=>{let active=APP.as_ref().unwrap().active;close_tab_at(hwnd,active);}
-                    1013=>{PostMessageW(hwnd,WM_CLOSE,0,0);},
                     1202=>{let a=APP.as_mut().unwrap();a.show_status=!a.show_status;layout(hwnd);InvalidateRect(hwnd,null(),1);}
                     1203=>{let a=APP.as_mut().unwrap();a.word_wrap=!a.word_wrap;layout(hwnd);InvalidateRect(hwnd,null(),1);}
                     1104=>{SendMessageW(a_editor(),0x0302,0,0);},
                     _=>{let a=APP.as_mut().unwrap();a.status="This menu command is a visual shell in the current native-window phase".into();InvalidateRect(hwnd,null(),1);}
                 }0
             }
-            WM_MBUTTONUP=>{let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;if y<TITLE_H{let index=APP.as_ref().unwrap().scroll+((x-65)/78).max(0) as usize;if x>=65&&index<APP.as_ref().unwrap().tabs.len(){close_tab_at(hwnd,index);return 0;}}0}
-            WM_LBUTTONUP=>{
-                let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;let mut r=RECT::default();GetClientRect(hwnd,&mut r);let w=r.right;
-                if y<TITLE_H {
-                    if x>=w-46{ShowWindowAsync(hwnd,SW_MINIMIZE);return 0;}if x>=w-92{let max=IsZoomed(hwnd)!=0;ShowWindowAsync(hwnd,if max{SW_RESTORE}else{SW_MAXIMIZE});return 0;}if x>=w-138{PostMessageW(hwnd,WM_CLOSE,0,0);return 0;}
-                    let start_x=65;let tab_end=w-138-52;let tw=78;let visible=((tab_end-start_x)/tw).max(1) as usize;
-                    if x>=43&&x<65{let a=APP.as_mut().unwrap();a.scroll=a.scroll.saturating_sub(1);InvalidateRect(hwnd,null(),1);return 0;}
-                    if x>=start_x&&x<tab_end{let local=((x-start_x)/tw) as usize;let actual=APP.as_ref().unwrap().scroll+local;if actual<APP.as_ref().unwrap().tabs.len(){if x-start_x-(local as i32*tw)>=56{close_tab_at(hwnd,actual);}else if actual!=APP.as_ref().unwrap().active{activate_tab(hwnd,actual);}InvalidateRect(hwnd,null(),1);return 0;} }
-                    if x>=tab_end&&x<tab_end+24{let a=APP.as_mut().unwrap();if a.scroll+visible<a.tabs.len(){a.scroll+=1;}InvalidateRect(hwnd,null(),1);return 0;}
-                    if x>=tab_end+24&&x<w-138{create_tab(hwnd);return 0;}
-                }else if y<TITLE_H+TOOL_H{
-                    let menu=if x<48{Some(create_file_menu())}else if x<93{Some(create_edit_menu())}else if x<150{Some(create_view_menu())}else{None};if let Some(m)=menu{popup(hwnd,m);return 0;}
-                }
-                0
-            }
-            WM_KEYDOWN=>{
-                let ctrl=((GetKeyState(0x11) as u16)&0x8000)!=0;
-                if ctrl {match wp as u32{0x4e=>{PostMessageW(hwnd,WM_COMMAND,1001,0);return 0;},0x4f=>{PostMessageW(hwnd,WM_COMMAND,1004,0);return 0;},0x53=>{PostMessageW(hwnd,WM_COMMAND,1006,0);return 0;},0x57=>{PostMessageW(hwnd,WM_COMMAND,1011,0);return 0;},_=>{}}}
-                DefWindowProcW(hwnd,msg,wp,lp)
-            }
+            WM_MBUTTONDOWN=>{let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;let mut r=RECT::default();GetClientRect(hwnd,&mut r);let target=chrome_hit(hwnd,x,y);if let HitTarget::Tab(i)|HitTarget::TabClose(i)=target{APP.as_mut().unwrap().middle_pressed_tab=Some(i);}0}
+            WM_MBUTTONUP=>{let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;let target=chrome_hit(hwnd,x,y);let pressed=APP.as_mut().unwrap().middle_pressed_tab.take();if let (Some(i),HitTarget::Tab(j)|HitTarget::TabClose(j))=(pressed,target){if i==j{close_tab(hwnd,i);}}0}
+            WM_LBUTTONDOWN=>{let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;let target=chrome_hit(hwnd,x,y);match target{HitTarget::CaptionDrag|HitTarget::Client=>{},_=>{APP.as_mut().unwrap().pressed=Some(target);SetCapture(hwnd);}}0}
+            WM_CAPTURECHANGED=>{if let Some(a)=APP.as_mut(){a.pressed=None;a.middle_pressed_tab=None;}DefWindowProcW(hwnd,msg,wp,lp)}
+            WM_LBUTTONUP=>{let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;let released=chrome_hit(hwnd,x,y);let pressed=APP.as_mut().unwrap().pressed.take();ReleaseCapture();if let Some(action)=release_press(pressed,released,false){match action{HitTarget::Minimize=>{ShowWindow(hwnd,SW_MINIMIZE);},HitTarget::Maximize=>{let max=IsZoomed(hwnd)!=0;ShowWindow(hwnd,if max{SW_RESTORE}else{SW_MAXIMIZE});InvalidateRect(hwnd,null(),1);},HitTarget::CloseWindow=>request_exit(hwnd),HitTarget::NewTab=>create_tab(hwnd),HitTarget::ScrollLeft=>{let a=APP.as_mut().unwrap();a.scroll=a.scroll.saturating_sub(1);InvalidateRect(hwnd,null(),1);},HitTarget::ScrollRight=>{let a=APP.as_mut().unwrap();let mut r=RECT::default();GetClientRect(hwnd,&mut r);let visible=((r.right-65-(r.right-138-52))/78).max(1) as usize;if a.scroll+visible<a.tabs.len(){a.scroll+=1;}InvalidateRect(hwnd,null(),1);},HitTarget::TabClose(i)=>close_tab(hwnd,i),HitTarget::Tab(i)=>activate_tab(hwnd,i),HitTarget::Menu=>{let mut r=RECT::default();GetClientRect(hwnd,&mut r);let x=(lp as u16 as i16) as i32;let menu=if x<48{Some(create_file_menu())}else if x<93{Some(create_edit_menu())}else if x<150{Some(create_view_menu())}else{None};if let Some(m)=menu{popup(hwnd,m);}},_=>{}}}0}
+            WM_KEYDOWN=>{if wp as i32==VK_ESCAPE{APP.as_mut().unwrap().pressed=None;ReleaseCapture();return 0;}let ctrl=((GetKeyState(0x11) as u16)&0x8000)!=0;let shift=((GetKeyState(0x10) as u16)&0x8000)!=0;let repeat=(lp&0x4000_0000)!=0;if ctrl&&!repeat{match wp as u32{0x4e=>{PostMessageW(hwnd,WM_COMMAND,1001,0);return 0;},0x4f=>{PostMessageW(hwnd,WM_COMMAND,1004,0);return 0;},0x53=>{PostMessageW(hwnd,WM_COMMAND,1006,0);return 0;},0x57 if shift=>{request_exit(hwnd);return 0;},0x57=>{PostMessageW(hwnd,WM_COMMAND,1011,0);return 0;},_=>{}}}DefWindowProcW(hwnd,msg,wp,lp)}
             WM_NCHITTEST=>{
-                let sx=(lp as u16 as i16) as i32;let sy=((lp>>16) as u16 as i16) as i32;let mut p=POINT{x:sx,y:sy};ScreenToClient(hwnd,&mut p);let mut r=RECT::default();GetClientRect(hwnd,&mut r);let e=6;
-                if p.x<e&&p.y<e{return HTTOPLEFT;}if p.x>=r.right-e&&p.y<e{return HTTOPRIGHT;}if p.x<e&&p.y>=r.bottom-e{return HTBOTTOMLEFT;}if p.x>=r.right-e&&p.y>=r.bottom-e{return HTBOTTOMRIGHT;}if p.y<e{return HTTOP;}if p.y>=r.bottom-e{return HTBOTTOM;}if p.x<e{return HTLEFT;}if p.x>=r.right-e{return HTRIGHT;}
-                if p.y<TITLE_H {let caption_start=r.right-138;let tab_end=caption_start-52;let visible=((tab_end-65)/78).max(1) as usize;let count=APP.as_ref().map(|a|a.tabs.len().saturating_sub(a.scroll).min(visible)).unwrap_or(0) as i32;let tabs_right=65+count*78;if p.x>=caption_start||p.x<65||(p.x>=43&&p.x<65)||(p.x>=tab_end&&p.x<caption_start)||(p.x>=65&&p.x<tabs_right){return HTCLIENT;}return HTCAPTION;}HTCLIENT
+                let sx=(lp&0xFFFF) as i16 as i32;let sy=((lp>>16)&0xFFFF) as i16 as i32;let mut p=POINT{x:sx,y:sy};ScreenToClient(hwnd,&mut p);let target=chrome_hit(hwnd,p.x,p.y);
+                if !matches!(target,HitTarget::CaptionDrag|HitTarget::Client){return HTCLIENT;}
+                let mut r=RECT::default();GetClientRect(hwnd,&mut r);let e=6;
+                if IsZoomed(hwnd)==0{if p.x<e&&p.y<e{return HTTOPLEFT;}if p.x>=r.right-e&&p.y<e{return HTTOPRIGHT;}if p.x<e&&p.y>=r.bottom-e{return HTBOTTOMLEFT;}if p.x>=r.right-e&&p.y>=r.bottom-e{return HTBOTTOMRIGHT;}if p.y<e{return HTTOP;}if p.y>=r.bottom-e{return HTBOTTOM;}if p.x<e{return HTLEFT;}if p.x>=r.right-e{return HTRIGHT;}}
+                if target==HitTarget::CaptionDrag{HTCAPTION}else{HTCLIENT}
             }
-            WM_CLOSE=>{let dirty=APP.as_ref().map(|a|a.tabs.iter().any(|d|d.dirty)).unwrap_or(false);if dirty{let answer=MessageBoxW(hwnd,wide("Some tabs have unsaved changes. Exit anyway?").as_ptr(),wide("Custom Notepad").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return 0;}}DefWindowProcW(hwnd,msg,wp,lp)}
+            WM_SYSCOMMAND=>DefWindowProcW(hwnd,msg,wp,lp),
+            WM_CLOSE=>{update_document(false);snapshot_active();let dirty=APP.as_ref().map(|a|a.tabs.iter().any(|d|d.dirty)).unwrap_or(false);if dirty{let answer=MessageBoxW(hwnd,wide("Some tabs have unsaved edits. Save is not wired yet. Exit without saving?").as_ptr(),wide("Exit Custom Notepad").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return 0;}}DestroyWindow(hwnd);0}
             WM_DESTROY=>{if let Some(a)=APP.as_ref(){if !a.edit_font.is_null(){DeleteObject(a.edit_font);}if !a.edit_brush.is_null(){DeleteObject(a.edit_brush);}}PostQuitMessage(0);0}
             _=>DefWindowProcW(hwnd,msg,wp,lp)
         }
     }
-    const WM_MOUSELEAVE:UINT=0x02A3; const WM_MOUSEHWHEEL:UINT=0x020E; const WHEEL_DELTA:i32=120;
+    const WM_MOUSELEAVE:UINT=0x02A3; const WM_MOUSEHWHEEL:UINT=0x020E; const WHEEL_DELTA:i32=120; const VK_ESCAPE:i32=0x1B;
     unsafe extern "system" fn editor_proc(hwnd:HWND,msg:UINT,wp:WPARAM,lp:LPARAM)->LRESULT {
         let (parent,old) = APP.as_ref().map(|a|(a.hwnd,a.old_edit_proc)).unwrap_or((null_mut(),0));
         let mut r=RECT::default();GetClientRect(hwnd,&mut r);let total=SendMessageW(hwnd,EM_GETLINECOUNT,0,0).max(1) as i32;let visible=((r.bottom-r.top)/18).max(1);let max_scroll=(total-visible).max(0);let track=(r.bottom-r.top).max(1);let thumb=((track*visible/total).max(24)).min(track);let first=SendMessageW(hwnd,EM_GETFIRSTVISIBLELINE,0,0) as i32;let thumb_top=if max_scroll==0{0}else{first*(track-thumb)/max_scroll};
@@ -316,7 +322,7 @@ mod win32 {
             WM_MOUSEMOVE=>{let dragging=APP.as_ref().map(|a|a.dragging_scroll).unwrap_or(false);if dragging{let y=((lp>>16) as u16 as i16) as i32;let offset=APP.as_ref().unwrap().drag_offset;let top=(y-offset).clamp(0,(track-thumb).max(0));let target=if track==thumb{0}else{top*max_scroll/(track-thumb)};let now=SendMessageW(hwnd,EM_GETFIRSTVISIBLELINE,0,0) as i32;SendMessageW(hwnd,EM_LINESCROLL,0,(target-now) as isize);InvalidateRect(parent,null(),1);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
             WM_LBUTTONUP=>{if APP.as_ref().map(|a|a.dragging_scroll).unwrap_or(false){APP.as_mut().unwrap().dragging_scroll=false;ReleaseCapture();InvalidateRect(parent,null(),1);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
             WM_CAPTURECHANGED=>{if let Some(a)=APP.as_mut(){a.dragging_scroll=false;}CallWindowProcW(old,hwnd,msg,wp,lp)}
-            WM_KEYDOWN=>{let ctrl=((GetKeyState(0x11) as u16)&0x8000)!=0;if ctrl&&wp as u32==0x4e{PostMessageW(parent,WM_COMMAND,1001,0);return 0;}if ctrl&&wp as u32==0x57{PostMessageW(parent,WM_COMMAND,1011,0);return 0;}let result=CallWindowProcW(old,hwnd,msg,wp,lp);InvalidateRect(parent,null(),1);result}
+            WM_KEYDOWN=>{if wp as i32==VK_ESCAPE{if let Some(a)=APP.as_mut(){a.pressed=None;}ReleaseCapture();return 0;}let ctrl=((GetKeyState(0x11) as u16)&0x8000)!=0;let shift=((GetKeyState(0x10) as u16)&0x8000)!=0;let repeat=(lp&0x4000_0000)!=0;if ctrl&&!repeat&&wp as u32==0x4e{PostMessageW(parent,WM_COMMAND,1001,0);return 0;}if ctrl&&!repeat&&wp as u32==0x57{if shift{request_exit(parent);}else{PostMessageW(parent,WM_COMMAND,1011,0);}return 0;}let result=CallWindowProcW(old,hwnd,msg,wp,lp);InvalidateRect(parent,null(),1);result}
             _=>CallWindowProcW(old,hwnd,msg,wp,lp)
         }
     }
@@ -326,9 +332,9 @@ mod win32 {
     pub fn run(){unsafe{
         startup_trace("Process entered win32::run");
         SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
-        let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};if RegisterClassW(&wc)==0{let e=GetLastError();let message=wide(&format!("Could not register the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}
+        let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};if RegisterClassW(&wc)==0{let e=GetLastError();let message=wide(&format!("Could not register the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}
         let no_seed=std::env::args().any(|a|a=="--no-seed-tabs");let tabs=if no_seed{vec![new_doc("Untitled".into(),String::new(),None,false)]}else{initial_docs()};let active=tabs.len()-1;let visible=((1280-65-(1280-138-52))/78).max(1) as usize;let initial_scroll=active.saturating_sub(visible-1);
-        APP=Some(App{hwnd:null_mut(),editor:null_mut(),scrollbar:null_mut(),edit_font:null_mut(),edit_brush:null_mut(),old_edit_proc:0,dragging_scroll:false,drag_offset:0,wheel_remainder:0,tab_wheel_remainder:0,tabs,active,status:String::new(),show_status:true,word_wrap:true,formatted:true,scroll:initial_scroll,loading:false});
+        APP=Some(App{hwnd:null_mut(),editor:null_mut(),scrollbar:null_mut(),edit_font:null_mut(),edit_brush:null_mut(),old_edit_proc:0,dragging_scroll:false,drag_offset:0,wheel_remainder:0,tab_wheel_remainder:0,tabs,active,status:String::new(),show_status:true,word_wrap:true,formatted:true,scroll:initial_scroll,loading:false,pressed:None,middle_pressed_tab:None});
         startup_trace("Creating main window");let hwnd=CreateWindowExW(0,class.as_ptr(),wide("Custom Notepad").as_ptr(),WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_VISIBLE,100,100,1280,760,null_mut(),null_mut(),inst,null_mut());if hwnd.is_null(){let e=GetLastError();let message=wide(&format!("Could not create the application window (Win32 error {e})."));MessageBoxW(null_mut(),message.as_ptr(),wide("Custom Notepad startup error").as_ptr(),0x10);return;}startup_trace("Main window created; showing window");ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);SetFocus(APP.as_ref().unwrap().editor);startup_trace("Entering Win32 message loop");
         let mut msg=MSG{hwnd:null_mut(),message:0,wParam:0,lParam:0,time:0,pt:POINT::default(),lPrivate:0};while GetMessageW(&mut msg,null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
     }}
