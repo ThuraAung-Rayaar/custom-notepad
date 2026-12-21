@@ -5,6 +5,31 @@ use std::{ffi::c_void, fs, mem::size_of, path::PathBuf, ptr::{null, null_mut}};
 #[cfg(windows)]
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogicalPos { pub line: usize, pub col: usize, pub char_count: usize }
+
+/// `text` must be the same UTF-16 representation returned by the edit control.
+/// CRLF occupies two UTF-16 units and contributes two characters to char_count,
+/// but is treated as one logical line break. Offsets inside a surrogate pair snap backward.
+pub fn compute_logical_pos(text: &str, caret_utf16_offset: usize) -> LogicalPos {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut end = caret_utf16_offset.min(units.len());
+    if end > 0 && end < units.len() && (0xDC00..=0xDFFF).contains(&units[end]) && (0xD800..=0xDBFF).contains(&units[end-1]) { end -= 1; }
+    let prefix = String::from_utf16_lossy(&units[..end]);
+    let mut line = 1; let mut col = 1; let mut chars = prefix.chars().peekable();
+    while let Some(c) = chars.next() { if c == '\r' { if chars.peek() == Some(&'\n') { chars.next(); } line += 1; col = 1; } else if c == '\n' { line += 1; col = 1; } else { col += 1; } }
+    LogicalPos { line, col, char_count: text.chars().count() }
+}
+
+#[cfg(test)]
+mod logical_position_tests {
+    use super::*;
+    #[test] fn empty_and_short_text() { assert_eq!(compute_logical_pos("",0), LogicalPos{line:1,col:1,char_count:0}); assert_eq!(compute_logical_pos("f d",0), LogicalPos{line:1,col:1,char_count:3}); assert_eq!(compute_logical_pos("f d",3), LogicalPos{line:1,col:4,char_count:3}); }
+    #[test] fn long_line_and_typing() { assert_eq!(compute_logical_pos("ref wrvbe",9),LogicalPos{line:1,col:10,char_count:9}); let s="x".repeat(4921); assert_eq!(compute_logical_pos(&s,621),LogicalPos{line:1,col:622,char_count:4921}); }
+    #[test] fn newline_styles() { for (s,off,line,col) in [("abc\ndef\ng",0,1,1),("abc\ndef\ng",3,1,4),("abc\ndef\ng",4,2,1),("abc\ndef\ng",8,3,1),("abc\r\ndef",3,1,4),("abc\r\ndef",5,2,1),("abc\r\ndef",8,2,4),("abc\rdef",4,2,1),("abc\n",4,2,1)] { let p=compute_logical_pos(s,off); assert_eq!((p.line,p.col),(line,col),"{s:?} at {off}"); } }
+    #[test] fn utf16_surrogates_and_bounds() { let s="aé😊b"; assert_eq!((compute_logical_pos(s,0).line,compute_logical_pos(s,0).col),(1,1)); assert_eq!(compute_logical_pos(s,1).col,2); assert_eq!(compute_logical_pos(s,2).col,3); assert_eq!(compute_logical_pos(s,3).col,3); assert_eq!(compute_logical_pos(s,4).col,4); assert_eq!(compute_logical_pos("hi",99999).col,3); }
+}
+
 #[cfg(not(windows))]
 fn main() { eprintln!("Custom Notepad currently targets Windows 11."); }
 
@@ -22,6 +47,10 @@ mod win32 {
 
     #[repr(C)] #[derive(Clone, Copy, Default)] struct POINT { x: LONG, y: LONG }
     #[repr(C)] #[derive(Clone, Copy, Default)] struct RECT { left: LONG, top: LONG, right: LONG, bottom: LONG }
+    #[repr(C)] #[derive(Clone, Copy, Default)] struct CHARRANGE { cpMin: LONG, cpMax: LONG }
+    #[repr(C)] #[derive(Clone, Copy, Default)] struct MINMAXINFO { ptReserved: POINT, ptMaxSize: POINT, ptMaxPosition: POINT, ptMinTrackSize: POINT, ptMaxTrackSize: POINT }
+    #[repr(C)] struct MONITORINFO { cbSize: DWORD, rcMonitor: RECT, rcWork: RECT, dwFlags: DWORD }
+    #[repr(C)] struct SCROLLINFO { cbSize: UINT, fMask: UINT, nMin: i32, nMax: i32, nPage: UINT, nPos: i32, nTrackPos: i32 }
     #[repr(C)] struct WNDCLASSW { style: UINT, lpfnWndProc: WNDPROC, cbClsExtra: i32, cbWndExtra: i32, hInstance: HINSTANCE, hIcon: HICON, hCursor: HCURSOR, hbrBackground: HBRUSH, lpszMenuName: *const u16, lpszClassName: *const u16 }
     #[repr(C)] struct MSG { hwnd: HWND, message: UINT, wParam: WPARAM, lParam: LPARAM, time: DWORD, pt: POINT, lPrivate: DWORD }
     #[repr(C)] struct PAINTSTRUCT { hdc: HDC, fErase: BOOL, rcPaint: RECT, fRestore: BOOL, fIncUpdate: BOOL, rgbReserved: [u8; 32] }
@@ -59,8 +88,15 @@ mod win32 {
         fn CreateFontW(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: DWORD, underline: DWORD, strike: DWORD, charset: DWORD, out_precision: DWORD, clip_precision: DWORD, quality: DWORD, pitch: DWORD, face: *const u16) -> HFONT;
         fn GetKeyState(key: i32) -> i16;
         fn SetProcessDpiAwarenessContext(context: *mut c_void) -> BOOL;
+        fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
+        fn CallWindowProcW(proc: isize, hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
+        fn SetCapture(hwnd: HWND) -> HWND; fn ReleaseCapture() -> BOOL; fn GetParent(hwnd: HWND) -> HWND;
+        fn MonitorFromWindow(hwnd: HWND, flags: DWORD) -> *mut c_void;
+        fn GetMonitorInfoW(monitor: *mut c_void, info: *mut MONITORINFO) -> BOOL;
+        fn LoadCursorW(inst: HINSTANCE, name: *const u16) -> HCURSOR;
+        fn GetScrollInfo(hwnd: HWND, bar: i32, info: *mut SCROLLINFO) -> BOOL;
     }
-    #[link(name="kernel32")] extern "system" { fn GetModuleHandleW(name: *const u16) -> HINSTANCE; }
+    #[link(name="kernel32")] extern "system" { fn GetModuleHandleW(name: *const u16) -> HINSTANCE; fn LoadLibraryW(name: *const u16) -> HINSTANCE; }
     #[link(name="gdi32")]
     extern "system" {
         fn CreateSolidBrush(color: DWORD) -> HBRUSH; fn FillRect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32;
@@ -69,6 +105,8 @@ mod win32 {
         fn CreatePen(style: i32, width: i32, color: DWORD) -> HGDIOBJ; fn SelectObject(dc: HDC, obj: HGDIOBJ) -> HGDIOBJ;
         fn MoveToEx(dc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL; fn LineTo(dc: HDC, x: i32, y: i32) -> BOOL;
         fn Rectangle(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL; fn Ellipse(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL;
+        fn RoundRect(dc: HDC, l: i32, t: i32, r: i32, b: i32, ew: i32, eh: i32) -> BOOL;
+        fn GetStockObject(index: i32) -> HGDIOBJ;
         fn DeleteObject(obj: HGDIOBJ) -> BOOL;
     }
     #[link(name="comdlg32")] extern "system" { fn GetOpenFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL; fn GetSaveFileNameW(ofn: *mut OPENFILENAMEW) -> BOOL; }
@@ -79,15 +117,19 @@ mod win32 {
     const WS_CHILD: DWORD=0x40000000; const WS_VISIBLE: DWORD=0x10000000; const WS_VSCROLL: DWORD=0x00200000; const WS_HSCROLL: DWORD=0x00100000;
     const ES_MULTILINE: DWORD=0x0004; const ES_AUTOVSCROLL: DWORD=0x0040; const ES_AUTOHSCROLL: DWORD=0x0080;
     const WM_CREATE: UINT=0x0001; const WM_SIZE: UINT=0x0005; const WM_SETFOCUS: UINT=0x0007; const WM_CLOSE: UINT=0x0010; const WM_DESTROY: UINT=0x0002;
-    const WM_PAINT: UINT=0x000F; const WM_COMMAND: UINT=0x0111; const WM_LBUTTONUP: UINT=0x0202; const WM_NCHITTEST: UINT=0x0084; const WM_CTLCOLOREDIT: UINT=0x0133;
-    const WM_KEYDOWN: UINT=0x0100; const EN_CHANGE: usize=0x0300; const EM_GETSEL: UINT=0x00B0; const EM_LINEFROMCHAR: UINT=0x00C9; const EM_LINEINDEX: UINT=0x00BB; const EM_SETSEL: UINT=0x00B1; const WM_SETFONT: UINT=0x0030;
+    const WM_PAINT: UINT=0x000F; const WM_COMMAND: UINT=0x0111; const WM_LBUTTONUP: UINT=0x0202; const WM_LBUTTONDOWN: UINT=0x0201; const WM_MOUSEMOVE: UINT=0x0200; const WM_MOUSEWHEEL: UINT=0x020A; const WM_NCHITTEST: UINT=0x0084; const WM_GETMINMAXINFO: UINT=0x0024; const WM_CTLCOLOREDIT: UINT=0x0133;
+    const WM_KEYDOWN: UINT=0x0100; const WM_KEYUP: UINT=0x0101; const WM_CAPTURECHANGED: UINT=0x0215; const EN_CHANGE: usize=0x0300; const EM_GETSEL: UINT=0x00B0; const EM_EXGETSEL: UINT=0x0434; const EM_LINEFROMCHAR: UINT=0x00C9; const EM_LINEINDEX: UINT=0x00BB; const EM_SETSEL: UINT=0x00B1; const WM_SETFONT: UINT=0x0030;
+    const EM_SETRECT: UINT=0x00B3; const EM_LINESCROLL: UINT=0x00B6; const EM_SETTARGETDEVICE: UINT=0x0448; const EM_GETLINECOUNT: UINT=0x00BA; const EM_GETFIRSTVISIBLELINE: UINT=0x00CE; const EM_SETBKGNDCOLOR: UINT=0x0443; const EM_SETTEXTMODE: UINT=0x0459; const TM_PLAINTEXT: WPARAM=1;
+    const WM_USER: UINT=0x0400; const EM_GETSCROLLPOS: UINT=WM_USER+221; const EM_SETSCROLLPOS: UINT=WM_USER+222;
+    const GWLP_WNDPROC:i32=-4; const NULL_BRUSH:i32=5; const MONITOR_DEFAULTTONEAREST:DWORD=2; const VK_PRIOR:u32=0x21; const VK_NEXT:u32=0x22; const SB_VERT:i32=1;
+    const MIIMAX:u32=0x0002|0x0001; const SIF_ALL:UINT=0x17; const EM_SETMARGINS:UINT=0x00D3; const EC_LEFTMARGIN:WPARAM=1; const EC_RIGHTMARGIN:WPARAM=2;
     const SW_SHOW: i32=5; const SW_MINIMIZE: i32=6; const SW_MAXIMIZE: i32=3; const SW_RESTORE: i32=9;
     const HTCLIENT: LRESULT=1; const HTCAPTION: LRESULT=2; const HTLEFT: LRESULT=10; const HTRIGHT: LRESULT=11; const HTTOP: LRESULT=12; const HTTOPLEFT: LRESULT=13; const HTTOPRIGHT: LRESULT=14; const HTBOTTOM: LRESULT=15; const HTBOTTOMLEFT: LRESULT=16; const HTBOTTOMRIGHT: LRESULT=17;
     const MF_STRING: UINT=0; const MF_SEPARATOR: UINT=0x0800; const TPM_RETURNCMD: UINT=0x0100; const TPM_LEFTALIGN: UINT=0;
     const MB_YESNO: UINT=0x00000004; const MB_ICONQUESTION: UINT=0x00000020; const IDYES: i32=6;
     const OFN_FILEMUSTEXIST: DWORD=0x1000; const OFN_PATHMUSTEXIST: DWORD=0x0800; const OFN_OVERWRITEPROMPT: DWORD=0x00000002;
     const GWLP_USERDATA: i32=-21; const COLOR_EDIT_BG: DWORD=0x00272727; const COLOR_TEXT: DWORD=0x00CCCCCC;
-    const TITLE_H: i32=36; const TOOL_H: i32=36; const STATUS_H: i32=30; const APP_ID: u16=1; const EDIT_ID: usize=100;
+    const TITLE_H: i32=38; const TOOL_H: i32=40; const STATUS_H: i32=28; const APP_ID: u16=1; const EDIT_ID: usize=100;
 
     fn wide(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() }
     fn rgb(r:u8,g:u8,b:u8)->DWORD { (r as DWORD)|((g as DWORD)<<8)|((b as DWORD)<<16) }
@@ -99,7 +141,7 @@ mod win32 {
     fn box_rect(dc:HDC,x:i32,y:i32,w:i32,h:i32,color:DWORD) { unsafe { let p=CreatePen(0,1,color);let old=SelectObject(dc,p);Rectangle(dc,x,y,x+w,y+h);SelectObject(dc,old);DeleteObject(p); } }
 
     #[derive(Clone)] struct Doc { title:String, text:String, path:Option<PathBuf>, dirty:bool }
-    struct App { hwnd:HWND, editor:HWND, edit_font:HFONT, edit_brush:HBRUSH, tabs:Vec<Doc>, active:usize, status:String, show_status:bool, word_wrap:bool, scroll:usize }
+    struct App { hwnd:HWND, editor:HWND, scrollbar:HWND, edit_font:HFONT, edit_brush:HBRUSH, old_edit_proc:isize, dragging_scroll:bool, drag_offset:i32, wheel_remainder:i32, tabs:Vec<Doc>, active:usize, status:String, show_status:bool, word_wrap:bool, formatted:bool, scroll:usize }
     static mut APP: Option<App> = None;
 
     fn initial_docs() -> Vec<Doc> {
@@ -113,10 +155,10 @@ mod win32 {
         }
     }
     fn layout(hwnd:HWND) {
-        unsafe { let mut r=RECT::default();GetClientRect(hwnd,&mut r);if let Some(a)=APP.as_mut(){if !a.editor.is_null(){MoveWindow(a.editor,0,TITLE_H+TOOL_H,r.right,r.bottom-TITLE_H-TOOL_H-if a.show_status{STATUS_H}else{0},1);}} }
+        unsafe { let mut r=RECT::default();GetClientRect(hwnd,&mut r);if let Some(a)=APP.as_mut(){if !a.editor.is_null(){MoveWindow(a.editor,0,TITLE_H+TOOL_H,r.right,r.bottom-TITLE_H-TOOL_H-if a.show_status{28}else{0},1);SendMessageW(a.editor,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,((18u32<<16)|18) as isize);let mut inset=RECT{left:18,top:16,right:(r.right-18).max(18),bottom:(r.bottom-(if a.show_status{28}else{0})-12).max(16)};SendMessageW(a.editor,EM_SETRECT,0,&mut inset as *mut RECT as isize);}} }
     }
     unsafe fn paint(hwnd:HWND) {
-        let mut ps=PAINTSTRUCT{hdc:null_mut(),fErase:0,rcPaint:RECT::default(),fRestore:0,fIncUpdate:0,rgbReserved:[0;32]}; let dc=BeginPaint(hwnd,&mut ps);let mut r=RECT::default();GetClientRect(hwnd,&mut r);let width=r.right;
+        let mut ps=PAINTSTRUCT{hdc:null_mut(),fErase:0,rcPaint:RECT::default(),fRestore:0,fIncUpdate:0,rgbReserved:[0;32]}; let dc=BeginPaint(hwnd,&mut ps);let original_brush=SelectObject(dc,GetStockObject(NULL_BRUSH));let mut r=RECT::default();GetClientRect(hwnd,&mut r);let width=r.right;
         SetBkMode(dc,1); fill(dc,0,0,width,r.bottom,rgb(39,39,39)); fill(dc,0,0,width,TITLE_H,rgb(28,28,28)); fill(dc,0,TITLE_H,width,TOOL_H,rgb(39,39,39));
         // App page icon, tab scroll controls, and a titlebar tab for each open document.
         box_rect(dc,13,10,13,16,rgb(70,190,220));line(dc,16,15,23,15,rgb(70,190,220),1);line(dc,16,19,23,19,rgb(70,190,220),1);
@@ -149,11 +191,13 @@ mod win32 {
         line(dc,rx+47,TITLE_H+13,rx+61,TITLE_H+8,rgb(220,220,220),1);line(dc,rx+61,TITLE_H+8,rx+61,TITLE_H+23,rgb(220,220,220),1);line(dc,rx+61,TITLE_H+23,rx+47,TITLE_H+18,rgb(220,220,220),1);line(dc,rx+47,TITLE_H+18,rx+47,TITLE_H+13,rgb(220,220,220),1);
         unsafe{let p=CreatePen(0,1,rgb(220,220,220));let old=SelectObject(dc,p);Ellipse(dc,rx+88,TITLE_H+8,rx+104,TITLE_H+24);Ellipse(dc,rx+93,TITLE_H+11,rx+99,TITLE_H+17);SelectObject(dc,old);DeleteObject(p);}
         unsafe{let p=CreatePen(0,1,rgb(220,220,220));let old=SelectObject(dc,p);Ellipse(dc,rx+132,TITLE_H+9,rx+148,TITLE_H+25);Ellipse(dc,rx+137,TITLE_H+14,rx+143,TITLE_H+20);SelectObject(dc,old);DeleteObject(p);}
-        if let Some(a)=APP.as_ref(){if a.show_status{let y=r.bottom-STATUS_H;fill(dc,0,y,width,STATUS_H,rgb(36,36,36));line(dc,0,y,width,y,rgb(55,55,55),1);let (ln,col)=caret(a.editor);let chars=GetWindowTextLengthW(a.editor).max(0);text(dc,&format!("Ln {ln}, Col {col}    |    {chars} characters    |"),18,y+6,280,20,rgb(197,197,197),12,false);text(dc,"AA",310,y+5,23,20,rgb(245,245,245),13,true);text(dc,"Formatted",334,y+6,85,20,rgb(245,245,245),12,false);text(dc,&format!("{}%",a.zoom()),width-380,y+6,46,20,rgb(197,197,197),12,false);text(dc,"Windows (CRLF)",width-312,y+6,110,20,rgb(197,197,197),12,false);text(dc,"UTF-8",width-175,y+6,70,20,rgb(197,197,197),12,false);}}
-        EndPaint(hwnd,&ps);
+        if let Some(a)=APP.as_ref(){if a.show_status{let y=r.bottom-28;fill(dc,0,y,width,28,rgb(36,36,36));line(dc,0,y,width,y,rgb(55,55,55),1);let (ln,col)=caret(a.editor);let chars=GetWindowTextLengthW(a.editor).max(0);let first=format!("Ln {ln}, Col {col}");let second=format!("{chars} characters");text(dc,&first,16,y+5,112,20,rgb(197,197,197),12,false);line(dc,136,y+7,136,y+21,rgb(61,61,61),1);text(dc,&second,148,y+5,110,20,rgb(197,197,197),12,false);line(dc,264,y+7,264,y+21,rgb(61,61,61),1);if a.formatted{text(dc,"AA",276,y+4,24,21,rgb(243,243,243),13,true);text(dc,"Formatted",302,y+5,78,20,rgb(243,243,243),12,false);}else{text(dc,"Plain text",276,y+5,78,20,rgb(197,197,197),12,false);}let right=width-16;text(dc,"UTF-8",right-52,y+5,52,20,rgb(197,197,197),12,false);line(dc,right-64,y+7,right-64,y+21,rgb(61,61,61),1);text(dc,"Windows (CRLF)",right-186,y+5,112,20,rgb(197,197,197),12,false);line(dc,right-198,y+7,right-198,y+21,rgb(61,61,61),1);text(dc,"100%",right-250,y+5,44,20,rgb(197,197,197),12,false);}}
+        // Dark Fluent scroll indicator, kept inside the editor/status bounds.
+        if let Some(a)=APP.as_ref(){let top=TITLE_H+TOOL_H;let bottom=r.bottom-if a.show_status{28}else{0};let total=SendMessageW(a.editor,EM_GETLINECOUNT,0,0).max(1) as i32;let visible=((bottom-top)/18).max(1);if total>visible{let track_h=(bottom-top).max(1);let thumb_h=(track_h*visible/total).clamp(24,track_h);let first=SendMessageW(a.editor,EM_GETFIRSTVISIBLELINE,0,0) as i32;let y=top+(track_h-thumb_h)*first/(total-visible).max(1);fill(dc,r.right-5,y+3,3,(thumb_h-6).max(8),rgb(96,96,96));}}
+        SelectObject(dc,original_brush);EndPaint(hwnd,&ps);
     }
     trait Zoom { fn zoom(&self)->u32; } impl Zoom for App {fn zoom(&self)->u32{100}}
-    unsafe fn caret(editor:HWND)->(i32,i32){if editor.is_null(){return(1,1);}let mut start:usize=0;let mut end:usize=0;SendMessageW(editor,EM_GETSEL,&mut start as *mut usize as usize,&mut end as *mut usize as isize);let line=SendMessageW(editor,EM_LINEFROMCHAR,start,0) as i32+1;let idx=SendMessageW(editor,EM_LINEINDEX,start,0);(line,(start as isize-idx).max(0) as i32+1)}
+    unsafe fn caret(editor:HWND)->(i32,i32){if editor.is_null(){return(1,1);}let mut start:usize=0;let mut end:usize=0;SendMessageW(editor,EM_GETSEL,&mut start as *mut usize as usize,&mut end as *mut usize as isize);let len=GetWindowTextLengthW(editor).max(0);let mut buf=vec![0u16;(len+1) as usize];GetWindowTextW(editor,buf.as_mut_ptr(),len+1);{let p=compute_logical_pos(&String::from_utf16_lossy(&buf[..len as usize]),start);(p.line as i32,p.col as i32)}}
 
     fn create_file_menu()->HMENU {unsafe{let m=CreatePopupMenu();menu_item(m,"New tab\tCtrl+N",1001);menu_item(m,"New window\tCtrl+Shift+N",1002);menu_item(m,"New Markdown tab",1003);menu_item(m,"Open\tCtrl+O",1004);menu_item(m,"Recent",1005);menu_item(m,"Save\tCtrl+S",1006);menu_item(m,"Save as\tCtrl+Shift+S",1007);menu_item(m,"Save all\tCtrl+Alt+S",1008);separator(m);menu_item(m,"Page setup",1009);menu_item(m,"Print\tCtrl+P",1010);separator(m);menu_item(m,"Close tab\tCtrl+W",1011);menu_item(m,"Close window\tCtrl+Shift+W",1012);menu_item(m,"Exit",1013);m}}
     fn create_edit_menu()->HMENU {unsafe{let m=CreatePopupMenu();for (s,id) in [("Undo\tCtrl+Z",1101),("Cut\tCtrl+X",1102),("Copy\tCtrl+C",1103),("Paste\tCtrl+V",1104),("Delete\tDel",1105)]{menu_item(m,s,id);}separator(m);menu_item(m,"Clear formatting",1106);separator(m);for(s,id)in[("Search with Bing\tCtrl+E",1107),("Find\tCtrl+F",1108),("Find next\tF3",1109),("Find previous\tShift+F3",1110),("Replace\tCtrl+H",1111),("Go to\tCtrl+G",1112),("Select all\tCtrl+A",1113),("Time/Date\tF5",1114)]{menu_item(m,s,id);}separator(m);menu_item(m,"Font",1115);m}}
@@ -170,10 +214,14 @@ mod win32 {
 
     unsafe extern "system" fn wndproc(hwnd:HWND,msg:UINT,wp:WPARAM,lp:LPARAM)->LRESULT {
         match msg {
+            WM_GETMINMAXINFO=>{let info=&mut *(lp as *mut MINMAXINFO);let monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);let mut mi=MONITORINFO{cbSize:size_of::<MONITORINFO>() as u32,rcMonitor:RECT::default(),rcWork:RECT::default(),dwFlags:0};if !monitor.is_null()&&GetMonitorInfoW(monitor,&mut mi)!=0{info.ptMaxPosition=POINT{x:mi.rcWork.left-mi.rcMonitor.left,y:mi.rcWork.top-mi.rcMonitor.top};info.ptMaxSize=POINT{x:mi.rcWork.right-mi.rcWork.left,y:mi.rcWork.bottom-mi.rcWork.top};}0}
             WM_CREATE=>{
-                let editor=CreateWindowExW(0,wide("EDIT").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_HSCROLL|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());
+                LoadLibraryW(wide("Msftedit.dll").as_ptr());
+                let editor=CreateWindowExW(0,wide("RICHEDIT50W").as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_AUTOVSCROLL,0,TITLE_H+TOOL_H,800,500,hwnd,EDIT_ID as HMENU,GetModuleHandleW(null()),null_mut());
+                SendMessageW(editor,EM_SETTARGETDEVICE,0,0);SendMessageW(editor,EM_SETBKGNDCOLOR,0,COLOR_EDIT_BG as isize);
                 let face=wide("Consolas");let font=CreateFontW(-15,0,0,0,400,0,0,0,1,0,0,5,0,face.as_ptr());SendMessageW(editor,WM_SETFONT,font as usize,1);
-                if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
+                let old_proc=SetWindowLongPtrW(editor,GWLP_WNDPROC,editor_proc as *const () as isize);
+                if let Some(a)=APP.as_mut(){a.hwnd=hwnd;a.editor=editor;a.old_edit_proc=old_proc;a.edit_font=font;a.edit_brush=CreateSolidBrush(COLOR_EDIT_BG);}
                 let dark: i32=1;DwmSetWindowAttribute(hwnd,20,&dark as *const _ as *const c_void,size_of::<i32>() as u32);
                 let rounded: i32=2;DwmSetWindowAttribute(hwnd,33,&rounded as *const _ as *const c_void,size_of::<i32>() as u32);
                 layout(hwnd);0
@@ -190,7 +238,7 @@ mod win32 {
                     1011=>{let a=APP.as_mut().unwrap();if a.tabs[a.active].dirty{a.status="Save this tab before closing".into();}else if a.tabs.len()>1{a.tabs.remove(a.active);a.active=a.active.min(a.tabs.len()-1);SetWindowTextW(a.editor,wide(&a.tabs[a.active].text).as_ptr());}else{SetWindowTextW(a.editor,wide("").as_ptr());a.tabs[0]=Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false};}InvalidateRect(hwnd,null(),1);}
                     1013=>{PostMessageW(hwnd,WM_CLOSE,0,0);},
                     1202=>{let a=APP.as_mut().unwrap();a.show_status=!a.show_status;layout(hwnd);InvalidateRect(hwnd,null(),1);}
-                    1203=>{let a=APP.as_mut().unwrap();a.word_wrap=!a.word_wrap;InvalidateRect(hwnd,null(),1);}
+                    1203=>{let a=APP.as_mut().unwrap();a.word_wrap=!a.word_wrap;SendMessageW(a.editor,EM_SETTARGETDEVICE,0,if a.word_wrap{0}else{1});layout(hwnd);InvalidateRect(hwnd,null(),1);}
                     1104=>{SendMessageW(a_editor(),0x0302,0,0);},
                     _=>{let a=APP.as_mut().unwrap();a.status="This menu command is a visual shell in the current native-window phase".into();InvalidateRect(hwnd,null(),1);}
                 }0
@@ -224,6 +272,20 @@ mod win32 {
             _=>DefWindowProcW(hwnd,msg,wp,lp)
         }
     }
+    const WM_MOUSELEAVE:UINT=0x02A3; const WHEEL_DELTA:i32=120;
+    unsafe extern "system" fn editor_proc(hwnd:HWND,msg:UINT,wp:WPARAM,lp:LPARAM)->LRESULT {
+        let (parent,old) = APP.as_ref().map(|a|(a.hwnd,a.old_edit_proc)).unwrap_or((null_mut(),0));
+        let mut r=RECT::default();GetClientRect(hwnd,&mut r);let total=SendMessageW(hwnd,EM_GETLINECOUNT,0,0).max(1) as i32;let visible=((r.bottom-r.top)/18).max(1);let max_scroll=(total-visible).max(0);let track=(r.bottom-r.top).max(1);let thumb=((track*visible/total).max(24)).min(track);let first=SendMessageW(hwnd,EM_GETFIRSTVISIBLELINE,0,0) as i32;let thumb_top=if max_scroll==0{0}else{first*(track-thumb)/max_scroll};
+        match msg {
+            WM_MOUSEWHEEL=>{let delta=((wp>>16) as u16 as i16) as i32;let a=APP.as_mut().unwrap();a.wheel_remainder+=delta;let notches=a.wheel_remainder/WHEEL_DELTA;a.wheel_remainder%=WHEEL_DELTA;if notches!=0{SendMessageW(hwnd,EM_LINESCROLL,0,(-notches*3) as isize);InvalidateRect(parent,null(),1);}0}
+            WM_LBUTTONDOWN=>{let x=(lp as u16 as i16) as i32;let y=((lp>>16) as u16 as i16) as i32;if x>=r.right-15&&max_scroll>0{let a=APP.as_mut().unwrap();if y>=thumb_top&&y<=thumb_top+thumb{a.dragging_scroll=true;a.drag_offset=y-thumb_top;SetCapture(hwnd);}else{let page=(visible-1).max(1);SendMessageW(hwnd,EM_LINESCROLL,0,if y<thumb_top{-(page as isize)}else{page as isize});InvalidateRect(parent,null(),1);}0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
+            WM_MOUSEMOVE=>{let dragging=APP.as_ref().map(|a|a.dragging_scroll).unwrap_or(false);if dragging{let y=((lp>>16) as u16 as i16) as i32;let offset=APP.as_ref().unwrap().drag_offset;let top=(y-offset).clamp(0,(track-thumb).max(0));let target=if track==thumb{0}else{top*max_scroll/(track-thumb)};let now=SendMessageW(hwnd,EM_GETFIRSTVISIBLELINE,0,0) as i32;SendMessageW(hwnd,EM_LINESCROLL,0,(target-now) as isize);InvalidateRect(parent,null(),1);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
+            WM_LBUTTONUP=>{if APP.as_ref().map(|a|a.dragging_scroll).unwrap_or(false){APP.as_mut().unwrap().dragging_scroll=false;ReleaseCapture();InvalidateRect(parent,null(),1);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
+            WM_CAPTURECHANGED=>{if let Some(a)=APP.as_mut(){a.dragging_scroll=false;}CallWindowProcW(old,hwnd,msg,wp,lp)}
+            WM_KEYDOWN=>{let result=CallWindowProcW(old,hwnd,msg,wp,lp);InvalidateRect(parent,null(),1);result}
+            _=>CallWindowProcW(old,hwnd,msg,wp,lp)
+        }
+    }
     unsafe fn a_editor()->HWND{APP.as_ref().map(|a|a.editor).unwrap_or(null_mut())}
     #[link(name="user32")] extern "system" {fn IsZoomed(hwnd:HWND)->BOOL;}
 
@@ -231,7 +293,7 @@ mod win32 {
         SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
         let inst=GetModuleHandleW(null());let class=wide("CustomNotepadNativeWindow");let wc=WNDCLASSW{style:CS_HREDRAW|CS_VREDRAW,lpfnWndProc:Some(wndproc),cbClsExtra:0,cbWndExtra:0,hInstance:inst,hIcon:null_mut(),hCursor:null_mut(),hbrBackground:null_mut(),lpszMenuName:null(),lpszClassName:class.as_ptr()};RegisterClassW(&wc);
         let no_seed=std::env::args().any(|a|a=="--no-seed-tabs");let tabs=if no_seed{vec![Doc{title:"Untitled".into(),text:String::new(),path:None,dirty:false}]}else{initial_docs()};let active=tabs.len()-1;
-        APP=Some(App{hwnd:null_mut(),editor:null_mut(),edit_font:null_mut(),edit_brush:null_mut(),tabs,active,status:String::new(),show_status:true,word_wrap:true,scroll:0});
+        APP=Some(App{hwnd:null_mut(),editor:null_mut(),scrollbar:null_mut(),edit_font:null_mut(),edit_brush:null_mut(),old_edit_proc:0,dragging_scroll:false,drag_offset:0,wheel_remainder:0,tabs,active,status:String::new(),show_status:true,word_wrap:true,formatted:true,scroll:0});
         let hwnd=CreateWindowExW(0,class.as_ptr(),wide("Custom Notepad").as_ptr(),WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_VISIBLE,100,100,1280,760,null_mut(),null_mut(),inst,null_mut());ShowWindow(hwnd,SW_SHOW);UpdateWindow(hwnd);SetFocus(APP.as_ref().unwrap().editor);
         let mut msg=MSG{hwnd:null_mut(),message:0,wParam:0,lParam:0,time:0,pt:POINT::default(),lPrivate:0};while GetMessageW(&mut msg,null_mut(),0,0)>0{TranslateMessage(&msg);DispatchMessageW(&msg);}
     }}
