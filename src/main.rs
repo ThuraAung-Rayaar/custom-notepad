@@ -67,7 +67,19 @@ impl Notepad {
 }
 impl eframe::App for Notepad {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.set_visuals(egui::Visuals::dark());
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = BAR;
+        visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(58, 58, 58);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        visuals.widgets.active.bg_fill = Color32::from_rgb(65, 65, 65);
+        visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+        ctx.set_visuals(visuals);
+        ctx.style_mut(|style| {
+            style.spacing.item_spacing = Vec2::new(5.0, 4.0);
+            style.spacing.button_padding = Vec2::new(6.0, 3.0);
+        });
         let ctrl = ctx.input(|i| i.modifiers.command);
         if ctrl && ctx.input(|i| i.key_pressed(Key::N)) { self.new_tab(); }
         if ctrl && ctx.input(|i| i.key_pressed(Key::O)) { self.open(); }
@@ -77,14 +89,14 @@ impl eframe::App for Notepad {
         if ctrl && ctx.input(|i| i.key_pressed(Key::Minus)) { self.zoom = (self.zoom - 0.1).max(0.6); }
         if ctrl && ctx.input(|i| i.key_pressed(Key::Num0)) { self.zoom = 1.0; }
 
-        egui::TopBottomPanel::top("tabs").exact_height(42.0).frame(egui::Frame::none().fill(BAR)).show(ctx, |ui| {
+        egui::TopBottomPanel::top("tabs").exact_height(31.0).frame(egui::Frame::none().fill(BAR)).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new("▤").color(Color32::from_rgb(80,190,220)).size(20.0));
-                ui.separator();
                 for idx in 0..self.docs.len() {
                     let doc = &self.docs[idx];
-                    let label = format!("{}{}", doc.title, if doc.dirty() { " •" } else { "  ×" });
-                    let response = ui.selectable_label(idx == self.active, RichText::new(label).size(13.0));
+                    let label = format!("{}{}", doc.title, if doc.dirty() { "  •" } else { "  ×" });
+                    let mut tab = egui::Button::new(RichText::new(label).size(12.5)).stroke(egui::Stroke::NONE);
+                    if idx == self.active { tab = tab.fill(Color32::from_rgb(45, 48, 50)); }
+                    let response = ui.add(tab);
                     if response.clicked() { self.active = idx; }
                     if response.middle_clicked() && self.docs.len() > 1 {
                         if self.docs[idx].dirty() {
@@ -97,14 +109,9 @@ impl eframe::App for Notepad {
                     }
                 }
                 if ui.button("＋").on_hover_text("New tab (Ctrl+N)").clicked() { self.new_tab(); }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("—").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)); }
-                    if ui.button("□").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true)); }
-                    if ui.button("×").clicked() { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
-                });
             });
         });
-        egui::TopBottomPanel::top("ribbon").exact_height(40.0).frame(egui::Frame::none().fill(Color32::from_rgb(43,43,43))).show(ctx, |ui| {
+        egui::TopBottomPanel::top("ribbon").exact_height(34.0).frame(egui::Frame::none().fill(Color32::from_rgb(43,43,43))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New tab       Ctrl+N").clicked() { self.new_tab(); ui.close_menu(); }
@@ -121,8 +128,8 @@ impl eframe::App for Notepad {
                     if ui.button("Zoom out      Ctrl+-").clicked() { self.zoom = (self.zoom - 0.1).max(0.6); }
                     if ui.button("Reset zoom    Ctrl+0").clicked() { self.zoom = 1.0; }
                 });
-                ui.add_space(28.0);
                 ui.separator();
+                ui.add_space((ui.available_width() * 0.30).max(80.0));
                 if ui.button("H1⌄").clicked() { self.status = "Plain-text editor: headings are not applied as rich text.".into(); }
                 ui.button("☷⌄"); ui.separator();
                 for (symbol, tip) in [("B", "Bold"), ("I", "Italic"), ("S̶", "Strikethrough"), ("↗", "Link"), ("▦", "Table"), ("A◌", "Clear formatting")] {
