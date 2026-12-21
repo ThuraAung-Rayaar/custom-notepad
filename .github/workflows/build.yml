@@ -14,7 +14,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release application
-        run: cargo build --release
+        shell: pwsh
+        run: |
+          $buildOutput = cargo build --release --message-format=short 2>&1 | Tee-Object -Variable captured
+          $buildExitCode = $LASTEXITCODE
+          foreach ($line in $captured) {
+            $text = "$line"
+            if ($text -match '^(.+):(\d+):(\d+): (error|warning): (.*)$') {
+              Write-Output "::$($Matches[4]) file=$($Matches[1]),line=$($Matches[2]),col=$($Matches[3])::$($Matches[5])"
+            } elseif ($text -match '^error:|^warning:') {
+              Write-Output "::error::$text"
+            }
+          }
+          if ($buildExitCode -ne 0) { exit $buildExitCode }
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
