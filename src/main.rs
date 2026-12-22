@@ -161,7 +161,7 @@ mod win32 {
     const WM_USER: UINT=0x0400; const EM_GETSCROLLPOS: UINT=WM_USER+221; const EM_SETSCROLLPOS: UINT=WM_USER+222;
     const GWLP_WNDPROC:i32=-4; const NULL_BRUSH:i32=5; const MONITOR_DEFAULTTONEAREST:DWORD=2; const VK_PRIOR:u32=0x21; const VK_NEXT:u32=0x22; const SB_VERT:i32=1;
     const MIIMAX:u32=0x0002|0x0001; const SIF_ALL:UINT=0x17; const EM_SETMARGINS:UINT=0x00D3; const EC_LEFTMARGIN:WPARAM=1; const EC_RIGHTMARGIN:WPARAM=2;
-    const SW_SHOW: i32=5; const SW_MINIMIZE: i32=6; const SW_MAXIMIZE: i32=3; const SW_RESTORE: i32=9;
+    const SW_SHOW: i32=5; const SW_MINIMIZE: i32=6; const SW_MAXIMIZE: i32=3; const SW_RESTORE: i32=9; const SC_CLOSE:WPARAM=0xF060; const VK_F4:u32=0x73;
     const HTCLIENT: LRESULT=1; const HTCAPTION: LRESULT=2; const HTLEFT: LRESULT=10; const HTRIGHT: LRESULT=11; const HTTOP: LRESULT=12; const HTTOPLEFT: LRESULT=13; const HTTOPRIGHT: LRESULT=14; const HTBOTTOM: LRESULT=15; const HTBOTTOMLEFT: LRESULT=16; const HTBOTTOMRIGHT: LRESULT=17;
     const MF_STRING: UINT=0; const MF_SEPARATOR: UINT=0x0800; const TPM_RETURNCMD: UINT=0x0100; const TPM_LEFTALIGN: UINT=0;
     const MB_YESNO: UINT=0x00000004; const MB_ICONQUESTION: UINT=0x00000020; const IDYES: i32=6;
@@ -199,7 +199,7 @@ mod win32 {
     unsafe fn show_tab(hwnd:HWND,index:usize){let (editor,text,s,e,scroll,markdown)={let a=APP.as_mut().unwrap();if index>=a.tabs.len(){return;}a.active=index;let d=&a.tabs[index];(a.editor,d.text.clone(),d.sel_start,d.sel_end,d.scroll_y,d.markdown)};if let Some(a)=APP.as_mut(){a.loading=true;a.formatted=markdown;}SetWindowTextW(editor,wide(&text).as_ptr());SendMessageW(editor,EM_SETSEL,s,e as isize);SendMessageW(editor,EM_LINESCROLL,0,scroll as isize);if let Some(a)=APP.as_mut(){a.loading=false;}SetFocus(editor);InvalidateRect(hwnd,null(),1);}
     unsafe fn activate_tab(hwnd:HWND,index:usize){snapshot_active();show_tab(hwnd,index);}
     unsafe fn create_tab(hwnd:HWND){snapshot_active();let index={let a=APP.as_mut().unwrap();a.tabs.push(new_doc("Untitled".into(),String::new(),None,false));a.tabs.len()-1};let mut r=RECT::default();GetClientRect(hwnd,&mut r);let visible=((r.right-65-(r.right-138-52))/78).max(1) as usize;if let Some(a)=APP.as_mut(){a.scroll=index.saturating_sub(visible-1);}activate_tab(hwnd,index);}
-    unsafe fn request_exit(hwnd:HWND){PostMessageW(hwnd,WM_CLOSE,0,0);}
+    unsafe fn request_exit(hwnd:HWND){SendMessageW(hwnd,WM_CLOSE,0,0);}
     unsafe fn close_tab(hwnd:HWND,index:usize){update_document(false);snapshot_active();let (dirty,len,active)=match APP.as_ref(){Some(a) if index<a.tabs.len()=>(a.tabs[index].dirty,a.tabs.len(),a.active),_=>return};if dirty{let answer=MessageBoxW(hwnd,wide("This tab has unsaved edits. Save is not available yet. Discard edits and close this tab?").as_ptr(),wide("Close tab").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return;}}snapshot_active();let next=close_tab_indices(len,active,index).1;if let Some(a)=APP.as_mut(){if len==1{a.tabs[0]=new_doc("Untitled".into(),String::new(),None,false);a.active=0;}else{a.tabs.remove(index);a.active=next.min(a.tabs.len()-1);}a.scroll=a.scroll.min(a.tabs.len().saturating_sub(1));}show_tab(hwnd,APP.as_ref().unwrap().active);}
 
     fn layout(hwnd:HWND) {
@@ -303,9 +303,10 @@ mod win32 {
                 if IsZoomed(hwnd)==0{if p.x<e&&p.y<e{return HTTOPLEFT;}if p.x>=r.right-e&&p.y<e{return HTTOPRIGHT;}if p.x<e&&p.y>=r.bottom-e{return HTBOTTOMLEFT;}if p.x>=r.right-e&&p.y>=r.bottom-e{return HTBOTTOMRIGHT;}if p.y<e{return HTTOP;}if p.y>=r.bottom-e{return HTBOTTOM;}if p.x<e{return HTLEFT;}if p.x>=r.right-e{return HTRIGHT;}}
                 if target==HitTarget::CaptionDrag{HTCAPTION}else{HTCLIENT}
             }
-            WM_SYSCOMMAND=>DefWindowProcW(hwnd,msg,wp,lp),
-            WM_CLOSE=>{update_document(false);snapshot_active();let dirty=APP.as_ref().map(|a|a.tabs.iter().any(|d|d.dirty)).unwrap_or(false);if dirty{let answer=MessageBoxW(hwnd,wide("Some tabs have unsaved edits. Save is not wired yet. Exit without saving?").as_ptr(),wide("Exit Custom Notepad").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{return 0;}}DestroyWindow(hwnd);0}
-            WM_DESTROY=>{if let Some(a)=APP.as_ref(){if !a.edit_font.is_null(){DeleteObject(a.edit_font);}if !a.edit_brush.is_null(){DeleteObject(a.edit_brush);}}PostQuitMessage(0);0}
+            WM_SYSCOMMAND=>{if wp&0xFFF0==SC_CLOSE{request_exit(hwnd);0}else{DefWindowProcW(hwnd,msg,wp,lp)}}
+            WM_SYSKEYDOWN=>{if wp as u32==VK_F4{request_exit(hwnd);0}else{DefWindowProcW(hwnd,msg,wp,lp)}},
+            WM_CLOSE=>{startup_trace("WM_CLOSE received; syncing editor");update_document(false);snapshot_active();let dirty=APP.as_ref().map(|a|a.tabs.iter().any(|d|d.dirty)).unwrap_or(false);if dirty{startup_trace("WM_CLOSE confirmation shown for edited content");let answer=MessageBoxW(hwnd,wide("Some tabs have unsaved edits. Save is not wired yet. Exit without saving?").as_ptr(),wide("Exit Custom Notepad").as_ptr(),MB_YESNO|MB_ICONQUESTION);if answer!=IDYES{startup_trace("WM_CLOSE cancelled by user");return 0;}}startup_trace("DestroyWindow called after close approval");let ok=DestroyWindow(hwnd);startup_trace(&format!("DestroyWindow returned {ok}"));0}
+            WM_DESTROY=>{startup_trace("WM_DESTROY received; posting WM_QUIT");if let Some(a)=APP.as_ref(){if !a.edit_font.is_null(){DeleteObject(a.edit_font);}if !a.edit_brush.is_null(){DeleteObject(a.edit_brush);}}PostQuitMessage(0);0}
             _=>DefWindowProcW(hwnd,msg,wp,lp)
         }
     }
@@ -321,6 +322,7 @@ mod win32 {
             WM_MOUSEMOVE=>{let dragging=APP.as_ref().map(|a|a.dragging_scroll).unwrap_or(false);if dragging{let y=((lp>>16) as u16 as i16) as i32;let offset=APP.as_ref().unwrap().drag_offset;let top=(y-offset).clamp(0,(track-thumb).max(0));let target=if track==thumb{0}else{top*max_scroll/(track-thumb)};let now=SendMessageW(hwnd,EM_GETFIRSTVISIBLELINE,0,0) as i32;SendMessageW(hwnd,EM_LINESCROLL,0,(target-now) as isize);InvalidateRect(parent,null(),1);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
             WM_LBUTTONUP=>{if APP.as_ref().map(|a|a.dragging_scroll).unwrap_or(false){APP.as_mut().unwrap().dragging_scroll=false;ReleaseCapture();InvalidateRect(parent,null(),1);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
             WM_CAPTURECHANGED=>{if let Some(a)=APP.as_mut(){a.dragging_scroll=false;}CallWindowProcW(old,hwnd,msg,wp,lp)}
+            WM_SYSKEYDOWN=>{if wp as u32==VK_F4{request_exit(parent);0}else{CallWindowProcW(old,hwnd,msg,wp,lp)}}
             WM_KEYDOWN=>{if wp as i32==VK_ESCAPE{if let Some(a)=APP.as_mut(){a.pressed=None;}ReleaseCapture();return 0;}let ctrl=((GetKeyState(0x11) as u16)&0x8000)!=0;let shift=((GetKeyState(0x10) as u16)&0x8000)!=0;let repeat=(lp&0x4000_0000)!=0;if ctrl&&!repeat&&wp as u32==0x4e{PostMessageW(parent,WM_COMMAND,1001,0);return 0;}if ctrl&&!repeat&&wp as u32==0x57{if shift{request_exit(parent);}else{PostMessageW(parent,WM_COMMAND,1011,0);}return 0;}let result=CallWindowProcW(old,hwnd,msg,wp,lp);InvalidateRect(parent,null(),1);result}
             _=>CallWindowProcW(old,hwnd,msg,wp,lp)
         }
