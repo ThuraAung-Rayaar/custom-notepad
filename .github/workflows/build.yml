@@ -10,13 +10,31 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Run Rust unit tests
+        run: cargo test
       - name: Build release application
-        run: cargo build --release
+        shell: pwsh
+        run: |
+          cargo build --release --message-format=short 2>&1 | Tee-Object -FilePath build-output.txt
+          $buildExitCode = $LASTEXITCODE
+          if ($buildExitCode -ne 0) {
+            foreach ($line in Get-Content build-output.txt) {
+              if ($line -match 'error|warning') { Write-Host "::error::$line" }
+            }
+            exit $buildExitCode
+          }
+      - name: Upload build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-diagnostics
+          path: build-output.txt
+          if-no-files-found: ignore
       - name: Upload Windows executable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: custom-notepad-windows-x64
           path: target/release/custom-notepad.exe
