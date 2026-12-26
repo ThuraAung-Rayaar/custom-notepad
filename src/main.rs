@@ -711,10 +711,16 @@ mod win32 {
         let next = close_tab_indices(len, active, index).1;
         if let Some(a) = APP.as_mut() {
             if len == 1 {
+                a.tabs[0].text.clear();
+                a.tabs[0].text.shrink_to_fit();
                 a.tabs[0] = new_doc("Untitled".into(), String::new(), None, false, "UTF-8", "Windows (CRLF)");
                 a.active = 0;
             } else {
-                a.tabs.remove(index);
+                let mut removed = a.tabs.remove(index);
+                removed.text.clear();
+                removed.text.shrink_to_fit();
+                drop(removed);
+                a.tabs.shrink_to_fit();
                 a.active = next.min(a.tabs.len() - 1);
             }
         }
@@ -1041,7 +1047,6 @@ mod win32 {
             }
             WM_ACTIVATE => {
                 if (wp & 0xFFFF) != 0 {
-                    // Restore full opacity after returning from minimize
                     SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
@@ -1333,6 +1338,9 @@ mod win32 {
                 if wp as u32 == VK_F4 { request_exit(hwnd); 0 } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_CLOSE => {
+                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing(_))) {
+                    return 0;
+                }
                 snapshot_active();
                 let dirty_indices: Vec<usize> = APP.as_ref().map(|a| a.tabs.iter().enumerate().filter(|(_, d)| d.dirty).map(|(i, _)| i).collect()).unwrap_or_default();
                 for i in dirty_indices {
@@ -1350,10 +1358,17 @@ mod win32 {
                 0
             }
             WM_DESTROY => {
-                if let Some(a) = APP.as_ref() {
+                if let Some(mut a) = APP.take() {
                     if a.anim_timer_active { KillTimer(hwnd, TIMER_ANIM); }
+                    if !a.editor.is_null() && a.old_edit_proc != 0 {
+                        SetWindowLongPtrW(a.editor, GWLP_WNDPROC, a.old_edit_proc);
+                    }
                     if !a.edit_font.is_null() { DeleteObject(a.edit_font); }
                     if !a.edit_brush.is_null() { DeleteObject(a.edit_brush); }
+                    a.tabs.clear();
+                    a.tabs.shrink_to_fit();
+                    a.status.clear();
+                    a.status.shrink_to_fit();
                 }
                 PostQuitMessage(0);
                 0
@@ -1623,6 +1638,7 @@ mod win32 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            APP = None;
         }
     }
 }
