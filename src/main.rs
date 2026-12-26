@@ -14,11 +14,16 @@ pub fn accumulate_wheel(remainder: i32, delta: i32) -> (i32, i32) {
     (total / 120, total % 120)
 }
 pub fn clamp_scroll(position: i32, max_scroll: i32) -> i32 { position.clamp(0, max_scroll.max(0)) }
-pub fn clamp_tab_index(scroll: i32, tab_count: usize, visible: usize) -> usize {
-    let max_scroll = tab_count.saturating_sub(visible.max(1)) as i32;
-    scroll.clamp(0, max_scroll) as usize
-}
 pub fn clamp_zoom(zoom: i32) -> i32 { zoom.clamp(50, 500) }
+pub fn step_tab_scroll(current: usize, dir: i32, tab_count: usize, visible: usize) -> usize {
+    let max_scroll = tab_count.saturating_sub(visible.max(1));
+    let next = if dir < 0 {
+        current.saturating_sub((-dir) as usize)
+    } else {
+        current.saturating_add(dir as usize)
+    };
+    next.min(max_scroll)
+}
 pub fn close_tab_indices(len: usize, active: usize, closing: usize) -> (usize, usize) {
     if len <= 1 { return (1, 0); }
     let new_len = len - 1;
@@ -104,10 +109,10 @@ impl ChromeLayout {
             (avail / tab_count as i32).clamp(78, 180)
         };
         let visible = (avail / tab_w).max(1) as usize;
-        let safe_scroll = clamp_tab_index(scroll as i32, tab_count, visible);
+        let clamped_scroll = scroll.min(tab_count.saturating_sub(visible));
         let mut x = start;
         let mut tabs = Vec::with_capacity(visible.min(tab_count));
-        for i in safe_scroll..tab_count.min(safe_scroll + visible) {
+        for i in clamped_scroll..tab_count.min(clamped_scroll + visible) {
             let w = match closing_anim {
                 Some((ci, anim_w)) if ci == i => anim_w.max(0),
                 _ => tab_w,
@@ -207,10 +212,11 @@ mod tests {
     #[test] fn utf16_surrogates_and_bounds() { let s = "aé😊b"; assert_eq!((compute_logical_pos(s, 0).line, compute_logical_pos(s, 0).col), (1, 1)); assert_eq!(compute_logical_pos(s, 1).col, 2); assert_eq!(compute_logical_pos(s, 2).col, 3); assert_eq!(compute_logical_pos(s, 3).col, 3); assert_eq!(compute_logical_pos(s, 4).col, 4); assert_eq!(compute_logical_pos("hi", 99999).col, 3); }
     #[test] fn touchpad_wheel_accumulates_and_reverses() { let mut r = 0; for d in [20, 20, 20, 60] { let (n, next) = accumulate_wheel(r, d); r = next; if d == 60 { assert_eq!(n, 1); } else { assert_eq!(n, 0); } } let (_, r) = accumulate_wheel(35, -8); assert_eq!(r, -8); }
     #[test] fn scroll_clamps_after_resize() { assert_eq!(clamp_scroll(40, 0), 0); assert_eq!(clamp_scroll(-2, 8), 0); assert_eq!(clamp_scroll(40, 8), 8); }
-    #[test] fn tab_index_clamps_strictly_within_defined_tabs() {
-        assert_eq!(clamp_tab_index(-5, 20, 10), 0);
-        assert_eq!(clamp_tab_index(99, 20, 10), 10);
-        assert_eq!(clamp_tab_index(5, 8, 10), 0);
+    #[test] fn step_tab_scroll_bounds_both_sides() {
+        assert_eq!(step_tab_scroll(0, -1, 10, 4), 0);
+        assert_eq!(step_tab_scroll(5, 3, 10, 4), 6);
+        assert_eq!(step_tab_scroll(6, -1, 10, 4), 5);
+        assert_eq!(step_tab_scroll(0, 10, 3, 5), 0);
     }
     #[test] fn tab_close_index_rules() { assert_eq!(close_tab_indices(5, 3, 1), (4, 2)); assert_eq!(close_tab_indices(5, 2, 4), (4, 2)); assert_eq!(close_tab_indices(5, 2, 2), (4, 2)); assert_eq!(close_tab_indices(5, 4, 4), (4, 3)); assert_eq!(close_tab_indices(1, 0, 0), (1, 0)); }
     #[test] fn tab_scroll_clamps_after_deletion() { assert_eq!(clamp_tab_scroll(500, 3, 4, 78), 0); assert_eq!(clamp_tab_scroll(500, 12, 4, 78), 500); }
@@ -293,9 +299,9 @@ mod win32 {
         fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> BOOL;
         fn GetCursorPos(pt: *mut POINT) -> BOOL;
         fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+        fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: UINT) -> BOOL;
         fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: UINT) -> i32;
         fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
-        fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: UINT) -> BOOL;
         fn SendMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
         fn SetFocus(hwnd: HWND) -> HWND;
         fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
@@ -340,7 +346,6 @@ mod win32 {
         fn MoveToEx(dc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL;
         fn LineTo(dc: HDC, x: i32, y: i32) -> BOOL;
         fn Rectangle(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL;
-        fn RoundRect(dc: HDC, l: i32, t: i32, r: i32, b: i32, ew: i32, eh: i32) -> BOOL;
         fn Ellipse(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL;
         fn GetStockObject(index: i32) -> HGDIOBJ;
         fn DeleteObject(obj: HGDIOBJ) -> BOOL;
@@ -364,11 +369,10 @@ mod win32 {
     const WS_CHILD: DWORD = 0x40000000; const WS_VISIBLE: DWORD = 0x10000000;
     const ES_MULTILINE: DWORD = 0x0004; const ES_AUTOVSCROLL: DWORD = 0x0040;
     const WM_NCCREATE: UINT = 0x0081; const WM_CREATE: UINT = 0x0001; const WM_SIZE: UINT = 0x0005;
-    const WM_ACTIVATE: UINT = 0x0006; const WM_KILLFOCUS: UINT = 0x0008;
-    const WM_CLOSE: UINT = 0x0010; const WM_DESTROY: UINT = 0x0002;
+    const WM_ACTIVATE: UINT = 0x0006; const WM_CLOSE: UINT = 0x0010; const WM_DESTROY: UINT = 0x0002;
     const WM_SYSCOMMAND: UINT = 0x0112; const WM_SYSKEYDOWN: UINT = 0x0104;
     const WM_PAINT: UINT = 0x000F; const WM_COMMAND: UINT = 0x0111; const WM_SETCURSOR: UINT = 0x0020;
-    const WM_TIMER: UINT = 0x0113; const WM_MOUSELEAVE: UINT = 0x02A3;
+    const WM_TIMER: UINT = 0x0113; const WM_MOUSELEAVE: UINT = 0x02A3; const WM_KILLFOCUS: UINT = 0x0008;
     const WM_LBUTTONUP: UINT = 0x0202; const WM_MBUTTONDOWN: UINT = 0x0207; const WM_MBUTTONUP: UINT = 0x0208;
     const WM_LBUTTONDOWN: UINT = 0x0201; const WM_MOUSEMOVE: UINT = 0x0200;
     const WM_MOUSEWHEEL: UINT = 0x020A; const WM_MOUSEHWHEEL: UINT = 0x020E;
@@ -403,37 +407,73 @@ mod win32 {
     const COLOR_EDIT_BG: DWORD = 0x00272727; const COLOR_TEXT: DWORD = 0x00CCCCCC;
     const TITLE_H: i32 = 38; const TOOL_H: i32 = 36; const STATUS_H: i32 = 28; const EDIT_ID: usize = 100;
     const TIMER_ANIM: usize = 1;
-    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE;
-    const MENU_ITEM_H: i32 = 34;
-    const MENU_SEP_H: i32 = 9;
-    const MENU_W: i32 = 248;
+    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE; // ~2.1B chars (well above 1M requirement)
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     enum WinAnim {
         None,
         Appearing { step: u8, target: RECT },
-        Closing { step: u8, origin: RECT },
-        Minimizing { step: u8, origin: RECT },
+        Closing { step: u8, start: RECT },
+        Minimizing { step: u8, start: RECT },
         MaximizeToggle { step: u8, to_max: bool, start: RECT, end: RECT },
     }
 
     #[derive(Clone)]
-    struct DarkMenuItem {
-        label: &'static str,
-        shortcut: &'static str,
-        id: u32,
-        checked: bool,
-        separator_before: bool,
-    }
-
-    struct DarkMenuState {
+    struct MenuEntry { id: u32, label: &'static str, shortcut: &'static str, checked: bool, separator: bool, submenu: bool }
+    struct MenuPopupState {
+        owner: HWND,
         hwnd: HWND,
-        parent: HWND,
-        items: Vec<DarkMenuItem>,
+        items: Vec<MenuEntry>,
         hover: Option<usize>,
-        tracking_leave: bool,
+        item_h: i32,
+        sep_h: i32,
+        width: i32,
     }
-    static mut MENU_STATE: Option<DarkMenuState> = None;
+    static mut MENU_POPUP: Option<MenuPopupState> = None;
+
+    fn file_menu_entries() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry { id: 1001, label: "New tab", shortcut: "Ctrl+N", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1002, label: "New window", shortcut: "Ctrl+Shift+N", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1003, label: "New Markdown tab", shortcut: "", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1004, label: "Open", shortcut: "Ctrl+O", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1005, label: "Recent", shortcut: "", checked: false, separator: false, submenu: true },
+            MenuEntry { id: 1006, label: "Save", shortcut: "Ctrl+S", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1007, label: "Save as", shortcut: "Ctrl+Shift+S", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1008, label: "Save all", shortcut: "Ctrl+Alt+S", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
+            MenuEntry { id: 1009, label: "Page setup", shortcut: "", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1010, label: "Print", shortcut: "Ctrl+P", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
+            MenuEntry { id: 1011, label: "Close tab", shortcut: "Ctrl+W", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1012, label: "Close window", shortcut: "Ctrl+Shift+W", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1013, label: "Exit", shortcut: "", checked: false, separator: false, submenu: false },
+        ]
+    }
+    fn edit_menu_entries() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry { id: 1101, label: "Undo", shortcut: "Ctrl+Z", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1102, label: "Cut", shortcut: "Ctrl+X", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1103, label: "Copy", shortcut: "Ctrl+C", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1104, label: "Paste", shortcut: "Ctrl+V", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1105, label: "Delete", shortcut: "Del", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
+            MenuEntry { id: 1113, label: "Select all", shortcut: "Ctrl+A", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1114, label: "Time/Date", shortcut: "F5", checked: false, separator: false, submenu: false },
+        ]
+    }
+    unsafe fn view_menu_entries() -> Vec<MenuEntry> {
+        let show_status = APP.as_ref().map(|a| a.show_status).unwrap_or(true);
+        let word_wrap = APP.as_ref().map(|a| a.word_wrap).unwrap_or(true);
+        vec![
+            MenuEntry { id: 1205, label: "Zoom in", shortcut: "Ctrl++", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1206, label: "Zoom out", shortcut: "Ctrl+-", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1207, label: "Restore default zoom", shortcut: "Ctrl+0", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
+            MenuEntry { id: 1202, label: "Status bar", shortcut: "", checked: show_status, separator: false, submenu: false },
+            MenuEntry { id: 1203, label: "Word wrap", shortcut: "", checked: word_wrap, separator: false, submenu: false },
+        ]
+    }
 
     fn wide(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() }
     fn error_log(message: &str) {
@@ -445,9 +485,6 @@ mod win32 {
     }
     fn rgb(r: u8, g: u8, b: u8) -> DWORD { (r as DWORD) | ((g as DWORD) << 8) | ((b as DWORD) << 16) }
     fn draw_text(dc: HDC, s: &str, x: i32, y: i32, w: i32, h: i32, color: DWORD, size: i32, bold: bool) {
-        draw_text_align(dc, s, x, y, w, h, color, size, bold, 0x00000020 | 0x00000004 | 0x00008000);
-    }
-    fn draw_text_align(dc: HDC, s: &str, x: i32, y: i32, w: i32, h: i32, color: DWORD, size: i32, bold: bool, flags: UINT) {
         unsafe {
             SetTextColor(dc, color);
             let face = wide("Segoe UI");
@@ -455,7 +492,20 @@ mod win32 {
             let old = SelectObject(dc, font);
             let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let t = wide(s);
-            DrawTextW(dc, t.as_ptr(), -1, &mut r, flags);
+            DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x00000020 | 0x00000004 | 0x00008000);
+            SelectObject(dc, old);
+            DeleteObject(font);
+        }
+    }
+    fn draw_text_right(dc: HDC, s: &str, x: i32, y: i32, w: i32, h: i32, color: DWORD, size: i32) {
+        unsafe {
+            SetTextColor(dc, color);
+            let face = wide("Segoe UI");
+            let font = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            let old = SelectObject(dc, font);
+            let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            let t = wide(s);
+            DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x00000002 | 0x00000020 | 0x00000004);
             SelectObject(dc, old);
             DeleteObject(font);
         }
@@ -482,40 +532,23 @@ mod win32 {
             DeleteObject(p);
         }
     }
-    fn ease_out(t: f32) -> f32 { let inv = 1.0 - t.clamp(0.0, 1.0); 1.0 - inv * inv * inv }
-    fn lerp_rect(a: RECT, b: RECT, t: f32) -> RECT {
-        let f = |x: i32, y: i32| x + ((y - x) as f32 * t).round() as i32;
-        RECT { left: f(a.left, b.left), top: f(a.top, b.top), right: f(a.right, b.right), bottom: f(a.bottom, b.bottom) }
-    }
-    fn scaled_center(r: RECT, scale: f32) -> RECT {
-        let cx = (r.left + r.right) / 2;
-        let cy = (r.top + r.bottom) / 2;
-        let hw = ((r.right - r.left) as f32 * scale * 0.5).round() as i32;
-        let hh = ((r.bottom - r.top) as f32 * scale * 0.5).round() as i32;
-        RECT { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh }
-    }
 
-    // ---- Custom Dark Win11-style Popup Menu ----
-    fn menu_height(items: &[DarkMenuItem]) -> i32 {
-        let mut h = 10; // top + bottom padding
-        for it in items {
-            if it.separator_before { h += MENU_SEP_H; }
-            h += MENU_ITEM_H;
-        }
-        h
-    }
-    fn menu_item_at(items: &[DarkMenuItem], y: i32) -> Option<usize> {
-        let mut cy = 5;
-        for (i, it) in items.iter().enumerate() {
-            if it.separator_before { cy += MENU_SEP_H; }
-            if y >= cy && y < cy + MENU_ITEM_H { return Some(i); }
-            cy += MENU_ITEM_H;
+    fn menu_hit_index(state: &MenuPopupState, y: i32) -> Option<usize> {
+        let mut cy = 4;
+        for (idx, item) in state.items.iter().enumerate() {
+            let h = if item.separator { state.sep_h } else { state.item_h };
+            if y >= cy && y < cy + h && !item.separator {
+                return Some(idx);
+            }
+            cy += h;
         }
         None
     }
-    unsafe fn close_dark_menu() {
-        if let Some(st) = MENU_STATE.take() {
-            if !st.hwnd.is_null() { DestroyWindow(st.hwnd); }
+    unsafe fn close_menu_popup() {
+        if let Some(m) = MENU_POPUP.take() {
+            if !m.hwnd.is_null() {
+                DestroyWindow(m.hwnd);
+            }
         }
     }
     unsafe extern "system" fn menu_wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -523,121 +556,123 @@ mod win32 {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT { hdc: null_mut(), fErase: 0, rcPaint: RECT::default(), fRestore: 0, fIncUpdate: 0, rgbReserved: [0; 32] };
                 let dc = BeginPaint(hwnd, &mut ps);
+                let orig_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                SetBkMode(dc, 1);
                 let mut r = RECT::default();
                 GetClientRect(hwnd, &mut r);
-                SetBkMode(dc, 1);
-                fill(dc, 0, 0, r.right, r.bottom, rgb(44, 44, 44));
-                let border_pen = CreatePen(0, 1, rgb(64, 64, 64));
-                let old_pen = SelectObject(dc, border_pen);
-                let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-                RoundRect(dc, 0, 0, r.right, r.bottom, 10, 10);
-                SelectObject(dc, old_brush);
-                SelectObject(dc, old_pen);
-                DeleteObject(border_pen);
-
-                if let Some(st) = MENU_STATE.as_ref() {
-                    let mut cy = 5;
-                    for (i, it) in st.items.iter().enumerate() {
-                        if it.separator_before {
-                            line(dc, 12, cy + 4, r.right - 12, cy + 4, rgb(66, 66, 66), 1);
-                            cy += MENU_SEP_H;
+                fill(dc, 0, 0, r.right, r.bottom, rgb(43, 43, 43));
+                box_rect(dc, 0, 0, r.right, r.bottom, rgb(62, 62, 62));
+                if let Some(m) = MENU_POPUP.as_ref() {
+                    let mut cy = 4;
+                    for (idx, item) in m.items.iter().enumerate() {
+                        if item.separator {
+                            line(dc, 8, cy + m.sep_h / 2, m.width - 8, cy + m.sep_h / 2, rgb(62, 62, 62), 1);
+                            cy += m.sep_h;
+                        } else {
+                            if m.hover == Some(idx) {
+                                fill(dc, 4, cy + 1, m.width - 8, m.item_h - 2, rgb(62, 62, 62));
+                            }
+                            if item.checked {
+                                draw_text(dc, "✓", 10, cy + 7, 16, 18, rgb(235, 235, 235), 12, false);
+                            }
+                            draw_text(dc, item.label, 28, cy + 7, m.width - 118, 18, rgb(240, 240, 240), 13, false);
+                            if item.submenu {
+                                line(dc, m.width - 20, cy + 11, m.width - 15, cy + 16, rgb(185, 185, 185), 1);
+                                line(dc, m.width - 15, cy + 16, m.width - 20, cy + 21, rgb(185, 185, 185), 1);
+                            } else if !item.shortcut.is_empty() {
+                                draw_text_right(dc, item.shortcut, m.width - 110, cy + 8, 94, 18, rgb(170, 170, 170), 12);
+                            }
+                            cy += m.item_h;
                         }
-                        if st.hover == Some(i) {
-                            let hb = CreateSolidBrush(rgb(58, 58, 58));
-                            let hp = CreatePen(0, 1, rgb(58, 58, 58));
-                            let ob = SelectObject(dc, hb);
-                            let op = SelectObject(dc, hp);
-                            RoundRect(dc, 6, cy + 2, r.right - 6, cy + MENU_ITEM_H - 2, 6, 6);
-                            SelectObject(dc, ob);
-                            SelectObject(dc, op);
-                            DeleteObject(hb);
-                            DeleteObject(hp);
-                        }
-                        if it.checked {
-                            line(dc, 14, cy + 17, 17, cy + 20, rgb(235, 235, 235), 2);
-                            line(dc, 17, cy + 20, 23, cy + 13, rgb(235, 235, 235), 2);
-                        }
-                        draw_text(dc, it.label, 28, cy + 7, 148, 20, rgb(238, 238, 238), 13, false);
-                        if !it.shortcut.is_empty() {
-                            draw_text_align(dc, it.shortcut, r.right - 110, cy + 7, 94, 20, rgb(172, 172, 172), 12, false, 0x00000002 | 0x00000020 | 0x00000004);
-                        }
-                        cy += MENU_ITEM_H;
                     }
                 }
-                EndPaint(hwnd, &mut ps);
+                SelectObject(dc, orig_brush);
+                EndPaint(hwnd, &ps);
                 0
             }
             WM_MOUSEMOVE => {
                 let y = ((lp >> 16) as u16 as i16) as i32;
                 let mut changed = false;
-                if let Some(st) = MENU_STATE.as_mut() {
-                    if !st.tracking_leave {
-                        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                        TrackMouseEvent(&mut tme);
-                        st.tracking_leave = true;
-                    }
-                    let next = menu_item_at(&st.items, y);
-                    if next != st.hover {
-                        st.hover = next;
+                if let Some(m) = MENU_POPUP.as_mut() {
+                    let next = menu_hit_index(m, y);
+                    if m.hover != next {
+                        m.hover = next;
                         changed = true;
                     }
                 }
                 if changed { InvalidateRect(hwnd, null(), 0); }
                 0
             }
-            WM_MOUSELEAVE => {
-                if let Some(st) = MENU_STATE.as_mut() {
-                    st.tracking_leave = false;
-                    if st.hover.take().is_some() {
-                        InvalidateRect(hwnd, null(), 0);
-                    }
-                }
-                0
-            }
             WM_LBUTTONUP => {
                 let y = ((lp >> 16) as u16 as i16) as i32;
-                let picked = MENU_STATE.as_ref().and_then(|st| menu_item_at(&st.items, y).map(|i| (st.parent, st.items[i].id)));
-                close_dark_menu();
-                if let Some((parent, id)) = picked {
-                    PostMessageW(parent, WM_COMMAND, id as usize, 0);
+                let mut selected: Option<(HWND, u32)> = None;
+                if let Some(m) = MENU_POPUP.as_ref() {
+                    if let Some(idx) = menu_hit_index(m, y) {
+                        let id = m.items[idx].id;
+                        if id != 0 { selected = Some((m.owner, id)); }
+                    }
+                }
+                close_menu_popup();
+                if let Some((owner, id)) = selected {
+                    PostMessageW(owner, WM_COMMAND, id as usize, 0);
                 }
                 0
             }
             WM_KEYDOWN => {
                 if wp as i32 == VK_ESCAPE {
-                    close_dark_menu();
+                    let owner = MENU_POPUP.as_ref().map(|m| m.owner).unwrap_or(null_mut());
+                    close_menu_popup();
+                    if !owner.is_null() { SetFocus(owner); }
                 }
                 0
             }
             WM_KILLFOCUS => {
-                close_dark_menu();
+                close_menu_popup();
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
-    unsafe fn show_dark_menu(parent: HWND, anchor_x: i32, anchor_y: i32, items: Vec<DarkMenuItem>) {
-        close_dark_menu();
-        let mut pt = POINT { x: anchor_x, y: anchor_y };
-        ClientToScreen(parent, &mut pt);
-        let h = menu_height(&items);
+    unsafe fn show_dark_menu(owner: HWND, anchor_x: i32, items: Vec<MenuEntry>) {
+        close_menu_popup();
         let inst = GetModuleHandleW(null());
         let cls = wide("CustomNotepadDarkMenu");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(menu_wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: null_mut(),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: cls.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let item_h = 32;
+        let sep_h = 9;
+        let width = 260;
+        let total_h = 8 + items.iter().map(|i| if i.separator { sep_h } else { item_h }).sum::<i32>();
+        let mut pt = POINT { x: anchor_x, y: TITLE_H + TOOL_H };
+        ClientToScreen(owner, &mut pt);
+
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls.as_ptr(),
             wide("").as_ptr(),
-            WS_POPUP,
-            pt.x, pt.y, MENU_W, h,
-            parent, null_mut(), inst, null_mut(),
+            WS_POPUP | WS_VISIBLE,
+            pt.x, pt.y, width, total_h,
+            owner, null_mut(), inst, null_mut(),
         );
         if hwnd.is_null() { return; }
         let rounded: i32 = 2;
         DwmSetWindowAttribute(hwnd, 33, &rounded as *const _ as *const c_void, size_of::<i32>() as u32);
-        SetLayeredWindowAttributes(hwnd, 0, 248, LWA_ALPHA);
-        MENU_STATE = Some(DarkMenuState { hwnd, parent, items, hover: None, tracking_leave: false });
-        ShowWindow(hwnd, SW_SHOW);
+        MENU_POPUP = Some(MenuPopupState { owner, hwnd, items, hover: None, item_h, sep_h, width });
+        SetForegroundWindow(hwnd);
         SetFocus(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
     }
 
@@ -686,11 +721,27 @@ mod win32 {
         cursor_armed: bool,
         tracking_leave: bool,
         win_anim: WinAnim,
+        restore_rect: RECT,
         closing_tab_anim: Option<(usize, i32)>,
         anim_timer_active: bool,
-        saved_normal_rect: RECT,
     }
     static mut APP: Option<App> = None;
+
+    fn lerp_rect(a: RECT, b: RECT, t: f32) -> RECT {
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let l = (a.left as f32 + (b.left - a.left) as f32 * ease) as i32;
+        let tp = (a.top as f32 + (b.top - a.top) as f32 * ease) as i32;
+        let r = (a.right as f32 + (b.right - a.right) as f32 * ease) as i32;
+        let bt = (a.bottom as f32 + (b.bottom - a.bottom) as f32 * ease) as i32;
+        RECT { left: l, top: tp, right: r, bottom: bt }
+    }
+    fn scaled_center_rect(r: RECT, scale: f32) -> RECT {
+        let cx = (r.left + r.right) / 2;
+        let cy = (r.top + r.bottom) / 2;
+        let hw = (((r.right - r.left) as f32 * scale) / 2.0) as i32;
+        let hh = (((r.bottom - r.top) as f32 * scale) / 2.0) as i32;
+        RECT { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh }
+    }
 
     unsafe fn start_anim_timer(hwnd: HWND) {
         if let Some(a) = APP.as_mut() {
@@ -702,7 +753,7 @@ mod win32 {
     }
     unsafe fn stop_anim_timer_if_idle(hwnd: HWND) {
         if let Some(a) = APP.as_mut() {
-            if a.anim_timer_active && matches!(a.win_anim, WinAnim::None) && a.closing_tab_anim.is_none() {
+            if a.anim_timer_active && a.win_anim == WinAnim::None && a.closing_tab_anim.is_none() {
                 KillTimer(hwnd, TIMER_ANIM);
                 a.anim_timer_active = false;
             }
@@ -721,18 +772,14 @@ mod win32 {
         InvalidateRect(hwnd, &bot, 0);
     }
 
-    unsafe fn scroll_tabs_by(hwnd: HWND, step: i32) {
+    unsafe fn scroll_tabs_by(hwnd: HWND, dir: i32) {
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         if let Some(a) = APP.as_mut() {
-            let chrome = ChromeLayout::new(r.right, a.tabs.len(), a.scroll);
-            if !chrome.show_scroll_arrows {
-                a.scroll = 0;
-                return;
-            }
-            let clamped = clamp_tab_index(a.scroll as i32 + step, a.tabs.len(), chrome.visible_count);
-            if clamped != a.scroll {
-                a.scroll = clamped;
+            let layout = ChromeLayout::new(r.right, a.tabs.len(), a.scroll);
+            let next = step_tab_scroll(a.scroll, dir, a.tabs.len(), layout.visible_count);
+            if next != a.scroll {
+                a.scroll = next;
                 invalidate_chrome(hwnd);
             }
         }
@@ -850,7 +897,7 @@ mod win32 {
             } else if a.active >= a.scroll + visible {
                 a.scroll = a.active - visible + 1;
             } else {
-                a.scroll = clamp_tab_index(a.scroll as i32, a.tabs.len(), visible);
+                a.scroll = a.scroll.min(a.tabs.len() - visible);
             }
         }
     }
@@ -898,7 +945,10 @@ mod win32 {
                 return;
             }
         }
-        if len == 1 { finish_close_tab(hwnd, index); return; }
+        if len == 1 {
+            finish_close_tab(hwnd, index);
+            return;
+        }
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         let initial_w = APP.as_ref()
@@ -965,7 +1015,6 @@ mod win32 {
         fill(dc, 0, TITLE_H, width, TOOL_H, rgb(39, 39, 39));
         line(dc, 0, TITLE_H + TOOL_H - 1, width, TITLE_H + TOOL_H - 1, rgb(52, 52, 52), 1);
 
-        // Minimal Rust-cyan notepad page icon
         box_rect(dc, 13, 10, 13, 16, rgb(70, 190, 220));
         line(dc, 16, 15, 23, 15, rgb(70, 190, 220), 1);
         line(dc, 16, 19, 23, 19, rgb(70, 190, 220), 1);
@@ -976,7 +1025,9 @@ mod win32 {
                 if tw < 6 { continue; }
                 if let Some(d) = a.tabs.get(*i) {
                     let is_active = *i == a.active;
-                    if is_active { fill(dc, tab_rect.left, 4, tw, TITLE_H - 4, rgb(39, 39, 39)); }
+                    if is_active {
+                        fill(dc, tab_rect.left, 4, tw, TITLE_H - 4, rgb(39, 39, 39));
+                    }
                     if tw >= 44 {
                         let fg = if is_active { rgb(245, 245, 245) } else { rgb(165, 165, 165) };
                         draw_text(dc, &d.title, tab_rect.left + 10, 9, (tw - 36).max(8), 20, fg, 12, false);
@@ -996,14 +1047,10 @@ mod win32 {
         }
 
         if chrome.show_scroll_arrows {
-            let can_left = tab_scroll > 0;
-            let can_right = tab_scroll + chrome.visible_count < tab_count;
-            let lc = if can_left { rgb(220, 220, 220) } else { rgb(95, 95, 95) };
-            let rc = if can_right { rgb(220, 220, 220) } else { rgb(95, 95, 95) };
-            line(dc, chrome.scroll_left.left + 12, 13, chrome.scroll_left.left + 7, 18, lc, 1);
-            line(dc, chrome.scroll_left.left + 7, 18, chrome.scroll_left.left + 12, 23, lc, 1);
-            line(dc, chrome.scroll_right.left + 9, 13, chrome.scroll_right.left + 14, 18, rc, 1);
-            line(dc, chrome.scroll_right.left + 14, 18, chrome.scroll_right.left + 9, 23, rc, 1);
+            line(dc, chrome.scroll_left.left + 12, 13, chrome.scroll_left.left + 7, 18, rgb(195, 195, 195), 1);
+            line(dc, chrome.scroll_left.left + 7, 18, chrome.scroll_left.left + 12, 23, rgb(195, 195, 195), 1);
+            line(dc, chrome.scroll_right.left + 9, 13, chrome.scroll_right.left + 14, 18, rgb(195, 195, 195), 1);
+            line(dc, chrome.scroll_right.left + 14, 18, chrome.scroll_right.left + 9, 23, rgb(195, 195, 195), 1);
         }
         let px = chrome.new_tab.left;
         line(dc, px + 7, 18, px + 19, 18, rgb(220, 220, 220), 1);
@@ -1019,7 +1066,6 @@ mod win32 {
         line(dc, chrome.close_window.left + 18, 13, chrome.close_window.left + 28, 23, rgb(220, 220, 220), 1);
         line(dc, chrome.close_window.left + 28, 13, chrome.close_window.left + 18, 23, rgb(220, 220, 220), 1);
 
-        // Clean menu bar (no AI, account, Bing, or feedback icons; formatting toolbar deferred)
         draw_text(dc, "File", 12, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "Edit", 56, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "View", 100, TITLE_H + 8, 42, 20, rgb(238, 238, 238), 13, false);
@@ -1077,40 +1123,6 @@ mod win32 {
         ((line_idx + 1) as i32, col as i32)
     }
 
-    fn file_menu_items() -> Vec<DarkMenuItem> {
-        vec![
-            DarkMenuItem { label: "New tab", shortcut: "Ctrl+N", id: 1001, checked: false, separator_before: false },
-            DarkMenuItem { label: "Open", shortcut: "Ctrl+O", id: 1004, checked: false, separator_before: false },
-            DarkMenuItem { label: "Save", shortcut: "Ctrl+S", id: 1006, checked: false, separator_before: false },
-            DarkMenuItem { label: "Save as", shortcut: "Ctrl+Shift+S", id: 1007, checked: false, separator_before: false },
-            DarkMenuItem { label: "Close tab", shortcut: "Ctrl+W", id: 1011, checked: false, separator_before: true },
-            DarkMenuItem { label: "Close window", shortcut: "Ctrl+Shift+W", id: 1012, checked: false, separator_before: false },
-            DarkMenuItem { label: "Exit", shortcut: "", id: 1013, checked: false, separator_before: false },
-        ]
-    }
-    fn edit_menu_items() -> Vec<DarkMenuItem> {
-        vec![
-            DarkMenuItem { label: "Undo", shortcut: "Ctrl+Z", id: 1101, checked: false, separator_before: false },
-            DarkMenuItem { label: "Cut", shortcut: "Ctrl+X", id: 1102, checked: false, separator_before: true },
-            DarkMenuItem { label: "Copy", shortcut: "Ctrl+C", id: 1103, checked: false, separator_before: false },
-            DarkMenuItem { label: "Paste", shortcut: "Ctrl+V", id: 1104, checked: false, separator_before: false },
-            DarkMenuItem { label: "Delete", shortcut: "Del", id: 1105, checked: false, separator_before: false },
-            DarkMenuItem { label: "Select all", shortcut: "Ctrl+A", id: 1113, checked: false, separator_before: true },
-            DarkMenuItem { label: "Time/Date", shortcut: "F5", id: 1114, checked: false, separator_before: false },
-        ]
-    }
-    unsafe fn view_menu_items() -> Vec<DarkMenuItem> {
-        let show_status = APP.as_ref().map(|a| a.show_status).unwrap_or(true);
-        let word_wrap = APP.as_ref().map(|a| a.word_wrap).unwrap_or(true);
-        vec![
-            DarkMenuItem { label: "Zoom in", shortcut: "Ctrl++", id: 1205, checked: false, separator_before: false },
-            DarkMenuItem { label: "Zoom out", shortcut: "Ctrl+-", id: 1206, checked: false, separator_before: false },
-            DarkMenuItem { label: "Restore default zoom", shortcut: "Ctrl+0", id: 1207, checked: false, separator_before: false },
-            DarkMenuItem { label: "Status bar", shortcut: "", id: 1202, checked: show_status, separator_before: true },
-            DarkMenuItem { label: "Word wrap", shortcut: "", id: 1203, checked: word_wrap, separator_before: false },
-        ]
-    }
-
     unsafe fn choose_file(hwnd: HWND, save: bool) -> Option<PathBuf> {
         let filter = wide("Text files (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0All files (*.*)\0*.*\0\0");
         let mut path = vec![0u16; 32768];
@@ -1125,7 +1137,9 @@ mod win32 {
         ofn.nMaxFileTitle = title.len() as u32;
         ofn.Flags = OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
         let ok = if save { GetSaveFileNameW(&mut ofn) } else { GetOpenFileNameW(&mut ofn) };
-        if ok == 0 { None } else {
+        if ok == 0 {
+            None
+        } else {
             let n = path.iter().position(|x| *x == 0).unwrap_or(path.len());
             Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))
         }
@@ -1215,14 +1229,17 @@ mod win32 {
                 DwmSetWindowAttribute(hwnd, 20, &dark as *const _ as *const c_void, size_of::<i32>() as u32);
                 let rounded: i32 = 2;
                 DwmSetWindowAttribute(hwnd, 33, &rounded as *const _ as *const c_void, size_of::<i32>() as u32);
+                let transitions_disabled: i32 = 0;
+                DwmSetWindowAttribute(hwnd, 3, &transitions_disabled as *const _ as *const c_void, size_of::<i32>() as u32);
                 SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
                 layout(hwnd);
                 0
             }
             WM_ACTIVATE => {
                 if (wp & 0xFFFF) != 0 {
-                    let appearing = matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Appearing { .. }));
-                    if !appearing { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA); }
+                    if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::None)) {
+                        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                    }
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -1247,13 +1264,12 @@ mod win32 {
                 if let Some(a) = APP.as_mut() { a.old_edit_proc = old; }
                 layout(hwnd);
                 SetFocus(editor);
-                // macOS-like fast zoom-in appear animation
-                let mut target = RECT::default();
-                GetWindowRect(hwnd, &mut target);
-                if let Some(a) = APP.as_mut() {
-                    a.saved_normal_rect = target;
-                    a.win_anim = WinAnim::Appearing { step: 0, target };
-                }
+                InvalidateRect(hwnd, null(), 0);
+                // macOS-style fast zoom-in appear animation
+                let target = APP.as_ref().map(|a| a.restore_rect).unwrap_or(RECT { left: 100, top: 100, right: 1380, bottom: 860 });
+                let start = scaled_center_rect(target, 0.88);
+                SetWindowPos(hwnd, null_mut(), start.left, start.top, start.right - start.left, start.bottom - start.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Appearing { step: 0, target }; }
                 start_anim_timer(hwnd);
                 0
             }
@@ -1273,92 +1289,87 @@ mod win32 {
                             invalidate_chrome(hwnd);
                         }
                     }
-                    if let Some(idx) = finished_tab { finish_close_tab(hwnd, idx); }
-
-                    // 2. macOS-style fast zoom-in/zoom-out + fade animations
+                    if let Some(idx) = finished_tab {
+                        finish_close_tab(hwnd, idx);
+                    }
+                    // 2. macOS-style fast zoom-in / zoom-out window animations
                     let mut do_destroy = false;
-                    let mut do_minimize = false;
-                    let mut restore_rect: Option<RECT> = None;
-                    let mut apply_max: Option<bool> = None;
+                    let mut do_minimize: Option<RECT> = None;
                     if let Some(a) = APP.as_mut() {
+                        const STEPS: u8 = 7;
                         match a.win_anim {
                             WinAnim::Appearing { step, target } => {
-                                let total = 8u8;
-                                let next = step + 1;
-                                let t = ease_out(next as f32 / total as f32);
-                                let scale = 0.90 + 0.10 * t;
-                                let cur = scaled_center(target, scale);
-                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                                SetLayeredWindowAttributes(hwnd, 0, (255.0 * t).round() as u8, LWA_ALPHA);
-                                if next >= total {
-                                    SetWindowPos(hwnd, null_mut(), target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                                let ns = step + 1;
+                                let t = (ns as f32 / STEPS as f32).min(1.0);
+                                let start = scaled_center_rect(target, 0.88);
+                                let cur = lerp_rect(start, target, t);
+                                let alpha = (t * 255.0).clamp(0.0, 255.0) as u8;
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+                                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+                                if ns >= STEPS {
                                     a.win_anim = WinAnim::None;
                                 } else {
-                                    a.win_anim = WinAnim::Appearing { step: next, target };
+                                    a.win_anim = WinAnim::Appearing { step: ns, target };
                                 }
                             }
-                            WinAnim::Closing { step, origin } => {
-                                let total = 7u8;
-                                let next = step + 1;
-                                let t = (next as f32 / total as f32).min(1.0);
-                                let scale = 1.0 - 0.12 * t;
-                                let cur = scaled_center(origin, scale);
-                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                                SetLayeredWindowAttributes(hwnd, 0, (255.0 * (1.0 - t)).round() as u8, LWA_ALPHA);
-                                if next >= total {
+                            WinAnim::Closing { step, start } => {
+                                let ns = step + 1;
+                                let t = (ns as f32 / STEPS as f32).min(1.0);
+                                let end = scaled_center_rect(start, 0.86);
+                                let cur = lerp_rect(start, end, t);
+                                let alpha = ((1.0 - t) * 255.0).clamp(0.0, 255.0) as u8;
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+                                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+                                if ns >= STEPS {
                                     a.win_anim = WinAnim::None;
                                     do_destroy = true;
                                 } else {
-                                    a.win_anim = WinAnim::Closing { step: next, origin };
+                                    a.win_anim = WinAnim::Closing { step: ns, start };
                                 }
                             }
-                            WinAnim::Minimizing { step, origin } => {
-                                let total = 7u8;
-                                let next = step + 1;
-                                let t = (next as f32 / total as f32).min(1.0);
-                                let scale = 1.0 - 0.18 * t;
-                                let mut cur = scaled_center(origin, scale);
-                                let shift = (48.0 * t).round() as i32;
-                                cur.top += shift;
-                                cur.bottom += shift;
-                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                                SetLayeredWindowAttributes(hwnd, 0, (255.0 * (1.0 - t)).round() as u8, LWA_ALPHA);
-                                if next >= total {
+                            WinAnim::Minimizing { step, start } => {
+                                let ns = step + 1;
+                                let t = (ns as f32 / STEPS as f32).min(1.0);
+                                let end = RECT {
+                                    left: (start.left + start.right) / 2 - 80,
+                                    top: start.bottom - 20,
+                                    right: (start.left + start.right) / 2 + 80,
+                                    bottom: start.bottom,
+                                };
+                                let cur = lerp_rect(start, end, t);
+                                let alpha = ((1.0 - t) * 255.0).clamp(0.0, 255.0) as u8;
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+                                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+                                if ns >= STEPS {
                                     a.win_anim = WinAnim::None;
-                                    do_minimize = true;
-                                    restore_rect = Some(origin);
+                                    do_minimize = Some(start);
                                 } else {
-                                    a.win_anim = WinAnim::Minimizing { step: next, origin };
+                                    a.win_anim = WinAnim::Minimizing { step: ns, start };
                                 }
                             }
                             WinAnim::MaximizeToggle { step, to_max, start, end } => {
-                                let total = 7u8;
-                                let next = step + 1;
-                                let t = ease_out(next as f32 / total as f32);
+                                let ns = step + 1;
+                                let t = (ns as f32 / STEPS as f32).min(1.0);
                                 let cur = lerp_rect(start, end, t);
-                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                                if next >= total {
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
+                                if ns >= STEPS {
                                     a.win_anim = WinAnim::None;
-                                    apply_max = Some(to_max);
+                                    if to_max { ShowWindow(hwnd, SW_MAXIMIZE); }
                                 } else {
-                                    a.win_anim = WinAnim::MaximizeToggle { step: next, to_max, start, end };
+                                    a.win_anim = WinAnim::MaximizeToggle { step: ns, to_max, start, end };
                                 }
                             }
                             WinAnim::None => {}
                         }
                     }
-                    if let Some(to_max) = apply_max {
-                        ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
-                    }
-                    if do_minimize {
+                    if let Some(orig) = do_minimize {
                         ShowWindow(hwnd, SW_MINIMIZE);
-                        if let Some(orig) = restore_rect {
-                            SetWindowPos(hwnd, null_mut(), orig.left, orig.top, orig.right - orig.left, orig.bottom - orig.top, SWP_NOZORDER | SWP_NOACTIVATE);
-                        }
+                        SetWindowPos(hwnd, null_mut(), orig.left, orig.top, (orig.right - orig.left).max(1), (orig.bottom - orig.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                     }
-                    if do_destroy { DestroyWindow(hwnd); }
+                    if do_destroy {
+                        DestroyWindow(hwnd);
+                    }
                     stop_anim_timer_if_idle(hwnd);
                 }
                 0
@@ -1396,12 +1407,14 @@ mod win32 {
                     }
                     0
                 } else if p.y < TITLE_H {
-                    let a = APP.as_mut().unwrap();
-                    let (n, rem) = accumulate_wheel(a.tab_wheel_remainder, delta);
-                    a.tab_wheel_remainder = rem;
+                    let (n, rem) = {
+                        let a = APP.as_mut().unwrap();
+                        accumulate_wheel(a.tab_wheel_remainder, delta)
+                    };
+                    if let Some(a) = APP.as_mut() { a.tab_wheel_remainder = rem; }
                     if n != 0 {
-                        let step = if msg == WM_MOUSEHWHEEL { n } else { -n };
-                        scroll_tabs_by(hwnd, step);
+                        let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
+                        scroll_tabs_by(hwnd, dir);
                     }
                     0
                 } else if !ctrl && msg == WM_MOUSEWHEEL && !shift {
@@ -1438,11 +1451,14 @@ mod win32 {
                     1113 => { SendMessageW(a_editor(), EM_SETSEL, 0, -1); }
                     1114 => { insert_time_date(a_editor()); }
                     1202 => { let a = APP.as_mut().unwrap(); a.show_status = !a.show_status; layout(hwnd); InvalidateRect(hwnd, null(), 0); }
-                    1203 => { let a = APP.as_mut().unwrap(); a.word_wrap = !a.word_wrap; a.status = if a.word_wrap { "Word wrap on".into() } else { "Word wrap off (horizontal scroll coming in Stage 2)".into() }; layout(hwnd); invalidate_status(hwnd); }
+                    1203 => { let a = APP.as_mut().unwrap(); a.word_wrap = !a.word_wrap; a.status = if a.word_wrap { "Word wrap on".into() } else { "Word wrap off (horizontal scroll coming soon)".into() }; layout(hwnd); invalidate_status(hwnd); }
                     1205 => { let z = APP.as_ref().map(|a| a.zoom).unwrap_or(100); set_zoom(hwnd, z + 10); }
                     1206 => { let z = APP.as_ref().map(|a| a.zoom).unwrap_or(100); set_zoom(hwnd, z - 10); }
                     1207 => { set_zoom(hwnd, 100); }
-                    _ => {}
+                    _ => {
+                        if let Some(a) = APP.as_mut() { a.status = "Coming in next stage".into(); }
+                        invalidate_status(hwnd);
+                    }
                 }
                 0
             }
@@ -1465,7 +1481,7 @@ mod win32 {
                 0
             }
             WM_LBUTTONDOWN => {
-                close_dark_menu();
+                close_menu_popup();
                 let x = (lp as u16 as i16) as i32;
                 let y = ((lp >> 16) as u16 as i16) as i32;
                 let target = chrome_hit(hwnd, x, y);
@@ -1488,24 +1504,26 @@ mod win32 {
                 if let Some(action) = release_press(pressed, released, false) {
                     match action {
                         HitTarget::Minimize => {
-                            let mut origin = RECT::default();
-                            GetWindowRect(hwnd, &mut origin);
-                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Minimizing { step: 0, origin }; }
+                            let mut wr = RECT::default();
+                            GetWindowRect(hwnd, &mut wr);
+                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Minimizing { step: 0, start: wr }; }
                             start_anim_timer(hwnd);
                         }
                         HitTarget::Maximize => {
+                            let mut wr = RECT::default();
+                            GetWindowRect(hwnd, &mut wr);
                             let to_max = IsZoomed(hwnd) == 0;
-                            let mut start = RECT::default();
-                            GetWindowRect(hwnd, &mut start);
-                            let end = if to_max {
-                                APP.as_mut().unwrap().saved_normal_rect = start;
+                            if to_max {
+                                if let Some(a) = APP.as_mut() { a.restore_rect = wr; }
                                 let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                                 let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, rcMonitor: RECT::default(), rcWork: RECT::default(), dwFlags: 0 };
-                                if !monitor.is_null() && GetMonitorInfoW(monitor, &mut mi) != 0 { mi.rcWork } else { start }
+                                let end = if !monitor.is_null() && GetMonitorInfoW(monitor, &mut mi) != 0 { mi.rcWork } else { wr };
+                                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::MaximizeToggle { step: 0, to_max: true, start: wr, end }; }
                             } else {
-                                APP.as_ref().unwrap().saved_normal_rect
-                            };
-                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::MaximizeToggle { step: 0, to_max, start, end }; }
+                                ShowWindow(hwnd, SW_RESTORE);
+                                let end = APP.as_ref().map(|a| a.restore_rect).unwrap_or(wr);
+                                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::MaximizeToggle { step: 0, to_max: false, start: wr, end }; }
+                            }
                             start_anim_timer(hwnd);
                         }
                         HitTarget::CloseWindow => request_exit(hwnd),
@@ -1515,17 +1533,12 @@ mod win32 {
                         HitTarget::TabClose(i) => begin_close_tab(hwnd, i),
                         HitTarget::Tab(i) => activate_tab(hwnd, i),
                         HitTarget::Menu => {
-                            let menu = if x < 48 {
-                                Some((6, file_menu_items()))
+                            if x < 48 {
+                                show_dark_menu(hwnd, 4, file_menu_entries());
                             } else if x < 92 {
-                                Some((50, edit_menu_items()))
+                                show_dark_menu(hwnd, 48, edit_menu_entries());
                             } else if x < 145 {
-                                Some((94, view_menu_items()))
-                            } else {
-                                None
-                            };
-                            if let Some((ax, items)) = menu {
-                                show_dark_menu(hwnd, ax, TITLE_H + TOOL_H - 2, items);
+                                show_dark_menu(hwnd, 92, view_menu_entries());
                             }
                         }
                         _ => {}
@@ -1566,8 +1579,10 @@ mod win32 {
                 if wp as u32 == VK_F4 { request_exit(hwnd); 0 } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_CLOSE => {
-                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing { .. })) { return 0; }
-                close_dark_menu();
+                close_menu_popup();
+                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing { .. })) {
+                    return 0;
+                }
                 snapshot_active();
                 let dirty_indices: Vec<usize> = APP.as_ref().map(|a| a.tabs.iter().enumerate().filter(|(_, d)| d.dirty).map(|(i, _)| i).collect()).unwrap_or_default();
                 for i in dirty_indices {
@@ -1580,14 +1595,14 @@ mod win32 {
                         return 0;
                     }
                 }
-                let mut origin = RECT::default();
-                GetWindowRect(hwnd, &mut origin);
-                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Closing { step: 0, origin }; }
+                let mut wr = RECT::default();
+                GetWindowRect(hwnd, &mut wr);
+                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Closing { step: 0, start: wr }; }
                 start_anim_timer(hwnd);
                 0
             }
             WM_DESTROY => {
-                close_dark_menu();
+                close_menu_popup();
                 if let Some(mut a) = APP.take() {
                     if a.anim_timer_active { KillTimer(hwnd, TIMER_ANIM); }
                     if !a.editor.is_null() && a.old_edit_proc != 0 {
@@ -1609,7 +1624,7 @@ mod win32 {
 
     unsafe fn handle_shortcut(hwnd: HWND, key: u32, lp: LPARAM) -> bool {
         if key as i32 == VK_ESCAPE {
-            close_dark_menu();
+            close_menu_popup();
             if let Some(a) = APP.as_mut() { a.pressed = None; }
             ReleaseCapture();
             return true;
@@ -1674,12 +1689,14 @@ mod win32 {
                     }
                     0
                 } else if cursor.y < TITLE_H {
-                    let a = APP.as_mut().unwrap();
-                    let (n, rem) = accumulate_wheel(a.tab_wheel_remainder, delta);
-                    a.tab_wheel_remainder = rem;
+                    let (n, rem) = {
+                        let a = APP.as_mut().unwrap();
+                        accumulate_wheel(a.tab_wheel_remainder, delta)
+                    };
+                    if let Some(a) = APP.as_mut() { a.tab_wheel_remainder = rem; }
                     if n != 0 {
-                        let step = if msg == WM_MOUSEHWHEEL { n } else { -n };
-                        scroll_tabs_by(parent, step);
+                        let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
+                        scroll_tabs_by(parent, dir);
                     }
                     0
                 } else {
@@ -1691,7 +1708,7 @@ mod win32 {
                 }
             }
             WM_LBUTTONDOWN => {
-                close_dark_menu();
+                close_menu_popup();
                 let x = (lp as u16 as i16) as i32;
                 let y = ((lp >> 16) as u16 as i16) as i32;
                 if x >= r.right - 15 && max_scroll > 0 {
@@ -1717,7 +1734,12 @@ mod win32 {
             WM_MOUSEMOVE => {
                 if let Some(a) = APP.as_mut() {
                     if !a.tracking_leave {
-                        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
                         TrackMouseEvent(&mut tme);
                         a.tracking_leave = true;
                     }
@@ -1785,26 +1807,13 @@ mod win32 {
                 lpszMenuName: null(),
                 lpszClassName: class.as_ptr(),
             };
-            let menu_class = wide("CustomNotepadDarkMenu");
-            let mwc = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
-                lpfnWndProc: Some(menu_wndproc),
-                cbClsExtra: 0,
-                cbWndExtra: 0,
-                hInstance: inst,
-                hIcon: null_mut(),
-                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                hbrBackground: null_mut(),
-                lpszMenuName: null(),
-                lpszClassName: menu_class.as_ptr(),
-            };
-            RegisterClassW(&mwc);
             if RegisterClassW(&wc) == 0 {
                 let e = GetLastError();
                 let message = wide(&format!("Could not register the application window (Win32 error {e})."));
                 MessageBoxW(null_mut(), message.as_ptr(), wide("Custom Notepad startup error").as_ptr(), 0x10);
                 return;
             }
+            let init_rect = RECT { left: 100, top: 100, right: 1380, bottom: 860 };
             let tabs = vec![new_doc("Untitled".into(), String::new(), None, false, "UTF-8", "Windows (CRLF)")];
             APP = Some(App {
                 hwnd: null_mut(),
@@ -1829,9 +1838,9 @@ mod win32 {
                 cursor_armed: false,
                 tracking_leave: false,
                 win_anim: WinAnim::None,
+                restore_rect: init_rect,
                 closing_tab_anim: None,
                 anim_timer_active: false,
-                saved_normal_rect: RECT { left: 100, top: 100, right: 1380, bottom: 860 },
             });
             SetLastError(0);
             let mut hwnd = CreateWindowExW(
@@ -1839,7 +1848,7 @@ mod win32 {
                 class.as_ptr(),
                 wide("Custom Notepad").as_ptr(),
                 WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_VISIBLE,
-                100, 100, 1280, 760,
+                init_rect.left, init_rect.top, init_rect.right - init_rect.left, init_rect.bottom - init_rect.top,
                 null_mut(), null_mut(), inst, null_mut(),
             );
             if hwnd.is_null() {
@@ -1851,7 +1860,7 @@ mod win32 {
                     class.as_ptr(),
                     wide("Custom Notepad").as_ptr(),
                     WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                    100, 100, 1280, 760,
+                    init_rect.left, init_rect.top, init_rect.right - init_rect.left, init_rect.bottom - init_rect.top,
                     null_mut(), null_mut(), inst, null_mut(),
                 );
                 if hwnd.is_null() {
@@ -1870,6 +1879,7 @@ mod win32 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            close_menu_popup();
             APP = None;
         }
     }
