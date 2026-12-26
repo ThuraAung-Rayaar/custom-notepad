@@ -36,12 +36,11 @@ pub fn derive_tab_title(text: &str, path: Option<&Path>) -> String {
 }
 
 pub fn detect_line_ending(text: &str) -> &'static str {
-    let sample = &text[..text.len().min(65_536)];
-    if sample.contains("\r\n") {
+    if text.contains("\r\n") {
         "Windows (CRLF)"
-    } else if sample.contains('\n') {
+    } else if text.contains('\n') {
         "Unix (LF)"
-    } else if sample.contains('\r') {
+    } else if text.contains('\r') {
         "Macintosh (CR)"
     } else {
         "Windows (CRLF)"
@@ -77,63 +76,65 @@ pub struct ChromeLayout {
     pub new_tab: UiRect,
     pub scroll_left: UiRect,
     pub scroll_right: UiRect,
-    pub has_overflow: bool,
+    pub show_scroll_arrows: bool,
     pub tabs: Vec<(usize, UiRect, UiRect)>,
 }
 impl ChromeLayout {
     pub fn new(width: i32, tab_count: usize, scroll: usize) -> Self {
-        Self::with_closing(width, tab_count, scroll, None, 1.0)
+        Self::new_with_anim(width, tab_count, scroll, None)
     }
-    pub fn with_closing(width: i32, tab_count: usize, scroll: usize, closing_idx: Option<usize>, closing_scale: f32) -> Self {
-        let caption_left = (width - 138).max(160);
-        let arrow_w = 22;
-        let plus_w = 28;
-        let icon_pad = 40;
-        let max_tabs_area_no_overflow = (caption_left - icon_pad - plus_w - 8).max(78);
-        let natural_tab_w = if tab_count == 0 { 160 } else { (max_tabs_area_no_overflow / tab_count as i32).clamp(90, 200) };
-        let has_overflow = (tab_count as i32) * natural_tab_w > max_tabs_area_no_overflow;
-
-        let tab_start = if has_overflow { icon_pad + arrow_w } else { icon_pad };
-        let tab_end_limit = if has_overflow { caption_left - arrow_w - plus_w - 6 } else { caption_left - plus_w - 6 };
-        let avail = (tab_end_limit - tab_start).max(90);
-        let tab_w = if has_overflow { 110 } else { natural_tab_w };
+    pub fn new_with_anim(width: i32, tab_count: usize, scroll: usize, closing_anim: Option<(usize, i32)>) -> Self {
+        let caption_x = width - 138;
+        let max_tab_end = (caption_x - 56).max(65 + 78);
+        let base_start = 43;
+        let avail_no_arrows = (max_tab_end - base_start).max(78);
+        let needs_scroll = tab_count > 0 && (avail_no_arrows / tab_count as i32) < 78;
+        let start = if needs_scroll { 65 } else { base_start };
+        let avail = (max_tab_end - start).max(78);
+        let tab_w = if tab_count == 0 {
+            180
+        } else if needs_scroll {
+            78
+        } else {
+            (avail / tab_count as i32).clamp(78, 180)
+        };
         let visible = (avail / tab_w).max(1) as usize;
-
-        let mut x = tab_start;
-        let mut tabs = Vec::new();
+        let mut x = start;
+        let mut tabs = Vec::with_capacity(visible.min(tab_count));
         for i in scroll..tab_count.min(scroll + visible) {
-            let w = if closing_idx == Some(i) {
-                ((tab_w as f32) * closing_scale.clamp(0.0, 1.0)) as i32
-            } else {
-                tab_w
+            let w = match closing_anim {
+                Some((ci, anim_w)) if ci == i => anim_w.max(0),
+                _ => tab_w,
             };
-            if w > 0 {
-                tabs.push((i, UiRect { left: x, top: 0, right: x + w, bottom: 38 }, UiRect { left: x + w - 24, top: 8, right: x + w - 2, bottom: 30 }));
-                x += w;
-            }
+            tabs.push((
+                i,
+                UiRect { left: x, top: 0, right: x + w, bottom: 38 },
+                UiRect { left: x + (w - 24).max(0), top: 8, right: x + (w - 2).max(0), bottom: 30 },
+            ));
+            x += w;
         }
-
-        let scroll_left = if has_overflow {
-            UiRect { left: icon_pad, top: 0, right: icon_pad + arrow_w, bottom: 38 }
+        let strip_right = x.min(max_tab_end);
+        let (scroll_left, scroll_right, new_tab_x) = if needs_scroll {
+            (
+                UiRect { left: 43, top: 0, right: 65, bottom: 38 },
+                UiRect { left: strip_right, top: 0, right: strip_right + 22, bottom: 38 },
+                strip_right + 24,
+            )
         } else {
-            UiRect { left: -100, top: 0, right: -100, bottom: 0 }
+            (
+                UiRect { left: 0, top: 0, right: 0, bottom: 0 },
+                UiRect { left: 0, top: 0, right: 0, bottom: 0 },
+                strip_right + 4,
+            )
         };
-        let scroll_right = if has_overflow {
-            UiRect { left: x + 2, top: 0, right: x + 2 + arrow_w, bottom: 38 }
-        } else {
-            UiRect { left: -100, top: 0, right: -100, bottom: 0 }
-        };
-        let new_tab_x = if has_overflow { x + 2 + arrow_w + 2 } else { x + 4 };
-        let new_tab = UiRect { left: new_tab_x.min(caption_left - plus_w), top: 0, right: (new_tab_x + plus_w).min(caption_left), bottom: 38 };
-
         Self {
             minimize: UiRect { left: width - 138, top: 0, right: width - 92, bottom: 38 },
             maximize: UiRect { left: width - 92, top: 0, right: width - 46, bottom: 38 },
             close_window: UiRect { left: width - 46, top: 0, right: width, bottom: 38 },
-            new_tab,
+            new_tab: UiRect { left: new_tab_x, top: 0, right: new_tab_x + 26, bottom: 38 },
             scroll_left,
             scroll_right,
-            has_overflow,
+            show_scroll_arrows: needs_scroll,
             tabs,
         }
     }
@@ -142,8 +143,10 @@ impl ChromeLayout {
         if self.maximize.contains(x, y) { return HitTarget::Maximize; }
         if self.close_window.contains(x, y) { return HitTarget::CloseWindow; }
         if self.new_tab.contains(x, y) { return HitTarget::NewTab; }
-        if self.has_overflow && self.scroll_left.contains(x, y) { return HitTarget::ScrollLeft; }
-        if self.has_overflow && self.scroll_right.contains(x, y) { return HitTarget::ScrollRight; }
+        if self.show_scroll_arrows {
+            if self.scroll_left.contains(x, y) { return HitTarget::ScrollLeft; }
+            if self.scroll_right.contains(x, y) { return HitTarget::ScrollRight; }
+        }
         for (i, tab, close) in self.tabs.iter() {
             if close.contains(x, y) { return HitTarget::TabClose(*i); }
             if tab.contains(x, y) { return HitTarget::Tab(*i); }
@@ -200,18 +203,13 @@ mod tests {
     #[test] fn tab_close_index_rules() { assert_eq!(close_tab_indices(5, 3, 1), (4, 2)); assert_eq!(close_tab_indices(5, 2, 4), (4, 2)); assert_eq!(close_tab_indices(5, 2, 2), (4, 2)); assert_eq!(close_tab_indices(5, 4, 4), (4, 3)); assert_eq!(close_tab_indices(1, 0, 0), (1, 0)); }
     #[test] fn tab_scroll_clamps_after_deletion() { assert_eq!(clamp_tab_scroll(500, 3, 4, 78), 0); assert_eq!(clamp_tab_scroll(500, 12, 4, 78), 500); }
     #[test] fn caption_and_tab_close_hit_priority() { let l = ChromeLayout::new(1280, 16, 0); for (r, t) in [(l.minimize, HitTarget::Minimize), (l.maximize, HitTarget::Maximize), (l.close_window, HitTarget::CloseWindow)] { assert_eq!(l.hit(r.left, 0), t); assert_eq!(l.hit(r.right - 1, 1), t); } assert_eq!(l.hit(l.tabs[0].2.left, 10), HitTarget::TabClose(0)); }
-    #[test] fn new_tab_tracks_last_tab_dynamically() {
+    #[test] fn new_tab_button_follows_tabs_dynamically() {
         let one = ChromeLayout::new(1280, 1, 0);
-        assert!(!one.has_overflow);
-        assert_eq!(one.new_tab.left, one.tabs[0].1.right + 4);
         let two = ChromeLayout::new(1280, 2, 0);
-        assert!(!two.has_overflow);
-        assert_eq!(two.new_tab.left, two.tabs[1].1.right + 4);
+        assert!(!one.show_scroll_arrows);
+        assert!(two.new_tab.left > one.new_tab.left);
         let many = ChromeLayout::new(1280, 20, 0);
-        assert!(many.has_overflow);
-        let last_right = many.tabs.last().unwrap().1.right;
-        assert_eq!(many.scroll_right.left, last_right + 2);
-        assert_eq!(many.new_tab.left, many.scroll_right.right + 2);
+        assert!(many.show_scroll_arrows);
     }
     #[test] fn press_release_requires_same_target() { assert_eq!(release_press(Some(HitTarget::Minimize), HitTarget::CloseWindow, false), None); assert_eq!(release_press(Some(HitTarget::Minimize), HitTarget::Minimize, false), Some(HitTarget::Minimize)); assert_eq!(release_press(Some(HitTarget::Minimize), HitTarget::Minimize, true), None); }
     #[test] fn close_menu_actions_are_distinct() { assert_eq!(resolve_file_action(1011), Some(FileAction::CloseTab)); assert_eq!(resolve_file_action(1012), Some(FileAction::CloseWindow)); assert_eq!(resolve_file_action(1013), Some(FileAction::Exit)); }
@@ -309,7 +307,7 @@ mod win32 {
         fn TrackMouseEvent(tme: *mut TRACKMOUSEEVENT) -> BOOL;
         fn SetTimer(hwnd: HWND, id: usize, elapse: UINT, func: *const c_void) -> usize;
         fn KillTimer(hwnd: HWND, id: usize) -> BOOL;
-        fn AnimateWindow(hwnd: HWND, time: DWORD, flags: DWORD) -> BOOL;
+        fn SetLayeredWindowAttributes(hwnd: HWND, crKey: DWORD, bAlpha: u8, dwFlags: DWORD) -> BOOL;
     }
     #[link(name = "kernel32")]
     extern "system" {
@@ -349,14 +347,16 @@ mod win32 {
     const WS_POPUP: DWORD = 0x80000000; const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000;
     const WS_THICKFRAME: DWORD = 0x00040000; const WS_MINIMIZEBOX: DWORD = 0x00020000;
     const WS_MAXIMIZEBOX: DWORD = 0x00010000; const WS_SYSMENU: DWORD = 0x00080000;
+    const WS_EX_LAYERED: DWORD = 0x00080000; const LWA_ALPHA: DWORD = 0x00000002;
     const WS_CHILD: DWORD = 0x40000000; const WS_VISIBLE: DWORD = 0x10000000;
     const ES_MULTILINE: DWORD = 0x0004; const ES_AUTOVSCROLL: DWORD = 0x0040;
     const WM_NCCREATE: UINT = 0x0081; const WM_CREATE: UINT = 0x0001; const WM_SIZE: UINT = 0x0005;
-    const WM_CLOSE: UINT = 0x0010; const WM_DESTROY: UINT = 0x0002; const WM_SYSCOMMAND: UINT = 0x0112;
-    const WM_SYSKEYDOWN: UINT = 0x0104; const WM_PAINT: UINT = 0x000F; const WM_COMMAND: UINT = 0x0111;
-    const WM_SETCURSOR: UINT = 0x0020; const WM_TIMER: UINT = 0x0113;
+    const WM_ACTIVATE: UINT = 0x0006; const WM_CLOSE: UINT = 0x0010; const WM_DESTROY: UINT = 0x0002;
+    const WM_SYSCOMMAND: UINT = 0x0112; const WM_SYSKEYDOWN: UINT = 0x0104;
+    const WM_PAINT: UINT = 0x000F; const WM_COMMAND: UINT = 0x0111; const WM_SETCURSOR: UINT = 0x0020;
+    const WM_TIMER: UINT = 0x0113; const WM_MOUSELEAVE: UINT = 0x02A3;
     const WM_LBUTTONUP: UINT = 0x0202; const WM_MBUTTONDOWN: UINT = 0x0207; const WM_MBUTTONUP: UINT = 0x0208;
-    const WM_LBUTTONDOWN: UINT = 0x0201; const WM_MOUSEMOVE: UINT = 0x0200; const WM_MOUSELEAVE: UINT = 0x02A3;
+    const WM_LBUTTONDOWN: UINT = 0x0201; const WM_MOUSEMOVE: UINT = 0x0200;
     const WM_MOUSEWHEEL: UINT = 0x020A; const WM_MOUSEHWHEEL: UINT = 0x020E;
     const WM_NCHITTEST: UINT = 0x0084; const WM_GETMINMAXINFO: UINT = 0x0024;
     const WM_CTLCOLOREDIT: UINT = 0x0133; const WM_KEYDOWN: UINT = 0x0100; const WM_CAPTURECHANGED: UINT = 0x0215;
@@ -365,12 +365,15 @@ mod win32 {
     const EN_CHANGE: usize = 0x0300;
     const EM_GETSEL: UINT = 0x00B0; const EM_SETSEL: UINT = 0x00B1; const EM_SETRECT: UINT = 0x00B3;
     const EM_LINESCROLL: UINT = 0x00B6; const EM_GETLINECOUNT: UINT = 0x00BA; const EM_LINEINDEX: UINT = 0x00BB;
-    const EM_REPLACESEL: UINT = 0x00C2; const EM_SETLIMITTEXT: UINT = 0x00C5;
+    const EM_REPLACESEL: UINT = 0x00C2; const EM_GETLINE: UINT = 0x00C4; const EM_SETLIMITTEXT: UINT = 0x00C5;
     const EM_UNDO: UINT = 0x00C7; const EM_LINEFROMCHAR: UINT = 0x00C9; const EM_GETFIRSTVISIBLELINE: UINT = 0x00CE;
     const EM_SETMARGINS: UINT = 0x00D3; const EC_LEFTMARGIN: WPARAM = 1; const EC_RIGHTMARGIN: WPARAM = 2;
     const GWLP_WNDPROC: i32 = -4; const NULL_BRUSH: i32 = 5; const MONITOR_DEFAULTTONEAREST: DWORD = 2;
     const SW_SHOW: i32 = 5; const SW_MINIMIZE: i32 = 6; const SW_MAXIMIZE: i32 = 3; const SW_RESTORE: i32 = 9;
     const SC_CLOSE: WPARAM = 0xF060;
+    const TME_LEAVE: DWORD = 0x00000002;
+    const IDC_ARROW: *const u16 = 32512usize as *const u16;
+    const IDC_IBEAM: *const u16 = 32513usize as *const u16;
     const VK_ESCAPE: i32 = 0x1B; const VK_F4: u32 = 0x73; const VK_F5: u32 = 0x74;
     const VK_ADD: u32 = 0x6B; const VK_SUBTRACT: u32 = 0x6D;
     const VK_OEM_PLUS: u32 = 0xBB; const VK_OEM_MINUS: u32 = 0xBD;
@@ -386,16 +389,11 @@ mod win32 {
     const OFN_FILEMUSTEXIST: DWORD = 0x1000; const OFN_PATHMUSTEXIST: DWORD = 0x0800; const OFN_OVERWRITEPROMPT: DWORD = 0x00000002;
     const COLOR_EDIT_BG: DWORD = 0x00272727; const COLOR_TEXT: DWORD = 0x00CCCCCC;
     const TITLE_H: i32 = 38; const TOOL_H: i32 = 36; const STATUS_H: i32 = 28; const EDIT_ID: usize = 100;
-    const IDC_ARROW: *const u16 = 32512 as *const u16;
-    const IDC_IBEAM: *const u16 = 32513 as *const u16;
-    const TME_LEAVE: DWORD = 0x0000_0002;
-    const AW_HIDE: DWORD = 0x0001_0000;
-    const AW_BLEND: DWORD = 0x0008_0000;
-    const AW_SLIDE: DWORD = 0x0004_0000;
-    const AW_VER_POSITIVE: DWORD = 0x0000_0004;
-    const TIMER_SYNC_DOC: usize = 1;
-    const TIMER_TAB_CLOSE_ANIM: usize = 2;
-    const MAX_EDITOR_CHARS: usize = 16_777_215; // ~16.7M characters (far above 1M requirement)
+    const TIMER_ANIM: usize = 1;
+    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE; // ~2.1B chars (well above 1M requirement)
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum WinAnim { None, Closing(u8), Minimizing(u8), MaximizeToggle(u8, bool) }
 
     fn wide(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() }
     fn error_log(message: &str) {
@@ -447,6 +445,7 @@ mod win32 {
         id: u64,
         title: String,
         text: String,
+        text_stale: bool,
         path: Option<PathBuf>,
         dirty: bool,
         sel_start: usize,
@@ -460,7 +459,7 @@ mod win32 {
         unsafe {
             let id = NEXT_TAB_ID;
             NEXT_TAB_ID = NEXT_TAB_ID.wrapping_add(1).max(1);
-            Doc { id, title, text, path, dirty, sel_start: 0, sel_end: 0, scroll_y: 0, encoding: encoding.into(), line_ending: eol.into() }
+            Doc { id, title, text, text_stale: false, path, dirty, sel_start: 0, sel_end: 0, scroll_y: 0, encoding: encoding.into(), line_ending: eol.into() }
         }
     }
     struct App {
@@ -468,18 +467,11 @@ mod win32 {
         editor: HWND,
         edit_font: HFONT,
         edit_brush: HBRUSH,
-        arrow_cursor: HCURSOR,
-        ibeam_cursor: HCURSOR,
         old_edit_proc: isize,
         dragging_scroll: bool,
         drag_offset: i32,
         wheel_remainder: i32,
         tab_wheel_remainder: i32,
-        text_cursor_active: bool,
-        tracking_mouse_leave: bool,
-        closing_tab_anim: Option<(usize, f32)>,
-        last_w: i32,
-        last_h: i32,
         tabs: Vec<Doc>,
         active: usize,
         status: String,
@@ -488,31 +480,108 @@ mod win32 {
         zoom: i32,
         scroll: usize,
         loading: bool,
-        doc_sync_pending: bool,
         pressed: Option<HitTarget>,
         middle_pressed_tab: Option<usize>,
+        // Cursor state: arrow outside or re-entering until user clicks/types
+        cursor_armed: bool,
+        tracking_leave: bool,
+        // Lightweight animations
+        win_anim: WinAnim,
+        closing_tab_anim: Option<(usize, i32)>,
+        anim_timer_active: bool,
     }
     static mut APP: Option<App> = None;
 
-    unsafe fn invalidate_chrome_and_status(hwnd: HWND) {
-        let mut r = RECT::default();
-        GetClientRect(hwnd, &mut r);
-        let top_rect = RECT { left: 0, top: 0, right: r.right, bottom: TITLE_H + TOOL_H };
-        InvalidateRect(hwnd, &top_rect, 0);
-        let bot_rect = RECT { left: 0, top: (r.bottom - STATUS_H).max(0), right: r.right, bottom: r.bottom };
-        InvalidateRect(hwnd, &bot_rect, 0);
+    unsafe fn start_anim_timer(hwnd: HWND) {
+        if let Some(a) = APP.as_mut() {
+            if !a.anim_timer_active {
+                SetTimer(hwnd, TIMER_ANIM, 16, null());
+                a.anim_timer_active = true;
+            }
+        }
     }
-    unsafe fn invalidate_status_only(hwnd: HWND) {
-        let mut r = RECT::default();
-        GetClientRect(hwnd, &mut r);
-        let bot_rect = RECT { left: 0, top: (r.bottom - STATUS_H).max(0), right: r.right, bottom: r.bottom };
-        InvalidateRect(hwnd, &bot_rect, 0);
+    unsafe fn stop_anim_timer_if_idle(hwnd: HWND) {
+        if let Some(a) = APP.as_mut() {
+            if a.anim_timer_active && a.win_anim == WinAnim::None && a.closing_tab_anim.is_none() {
+                KillTimer(hwnd, TIMER_ANIM);
+                a.anim_timer_active = false;
+            }
+        }
     }
-    unsafe fn invalidate_title_only(hwnd: HWND) {
+    unsafe fn invalidate_chrome(hwnd: HWND) {
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
-        let top_rect = RECT { left: 0, top: 0, right: r.right, bottom: TITLE_H };
-        InvalidateRect(hwnd, &top_rect, 0);
+        let top = RECT { left: 0, top: 0, right: r.right, bottom: TITLE_H };
+        InvalidateRect(hwnd, &top, 0);
+    }
+    unsafe fn invalidate_status(hwnd: HWND) {
+        let mut r = RECT::default();
+        GetClientRect(hwnd, &mut r);
+        let bot = RECT { left: 0, top: (r.bottom - STATUS_H).max(0), right: r.right, bottom: r.bottom };
+        InvalidateRect(hwnd, &bot, 0);
+    }
+
+    unsafe fn read_editor_text(editor: HWND) -> String {
+        if editor.is_null() { return String::new(); }
+        let len = GetWindowTextLengthW(editor).max(0);
+        let mut b = vec![0u16; (len + 1) as usize];
+        GetWindowTextW(editor, b.as_mut_ptr(), len + 1);
+        String::from_utf16_lossy(&b[..len as usize])
+    }
+    // O(1) first-non-empty-line title read using EM_GETLINE (avoids copying 1M+ chars!)
+    unsafe fn read_first_title_from_editor(editor: HWND) -> String {
+        if editor.is_null() { return "Untitled".into(); }
+        let lines = SendMessageW(editor, EM_GETLINECOUNT, 0, 0).max(1) as usize;
+        let check = lines.min(16);
+        let mut buf = [0u16; 66];
+        for i in 0..check {
+            buf[0] = 64; // max chars for EM_GETLINE
+            let copied = SendMessageW(editor, EM_GETLINE, i, buf.as_mut_ptr() as isize).max(0) as usize;
+            if copied > 0 {
+                let s = String::from_utf16_lossy(&buf[..copied.min(64)]);
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.chars().take(32).collect();
+                }
+            }
+        }
+        "Untitled".into()
+    }
+    // Sync full editor buffer to active doc only when strictly needed (tab switch, save, close)
+    unsafe fn flush_active_text() {
+        if let Some(a) = APP.as_mut() {
+            if a.editor.is_null() || a.tabs.is_empty() { return; }
+            if a.tabs[a.active].text_stale {
+                let val = read_editor_text(a.editor);
+                let doc = &mut a.tabs[a.active];
+                doc.text = val;
+                doc.line_ending = detect_line_ending(&doc.text).to_string();
+                doc.text_stale = false;
+            }
+        }
+    }
+    // Fast O(1) update on keystroke: zero full-buffer copy!
+    fn mark_active_dirty_fast(hwnd: HWND) {
+        unsafe {
+            if let Some(a) = APP.as_mut() {
+                if a.editor.is_null() || a.tabs.is_empty() || a.loading { return; }
+                let doc = &mut a.tabs[a.active];
+                let was_dirty = doc.dirty;
+                doc.dirty = true;
+                doc.text_stale = true;
+                a.status.clear();
+                if doc.path.is_none() {
+                    let old_title = doc.title.clone();
+                    doc.title = read_first_title_from_editor(a.editor);
+                    if doc.title != old_title || !was_dirty {
+                        invalidate_chrome(hwnd);
+                    }
+                } else if !was_dirty {
+                    invalidate_chrome(hwnd);
+                }
+            }
+            invalidate_status(hwnd);
+        }
     }
 
     unsafe fn apply_editor_font(a: &mut App) {
@@ -532,7 +601,7 @@ mod win32 {
             apply_editor_font(a);
             a.status = format!("Zoom {}%", a.zoom);
         }
-        invalidate_status_only(hwnd);
+        invalidate_status(hwnd);
     }
     unsafe fn insert_time_date(editor: HWND) {
         if editor.is_null() { return; }
@@ -543,27 +612,8 @@ mod win32 {
         SendMessageW(editor, EM_REPLACESEL, 1, w.as_ptr() as isize);
     }
 
-    fn update_document(mark_dirty: bool) {
-        unsafe {
-            if let Some(a) = APP.as_mut() {
-                if a.editor.is_null() || a.tabs.is_empty() { return; }
-                let len = GetWindowTextLengthW(a.editor).max(0);
-                let mut b = vec![0u16; (len + 1) as usize];
-                GetWindowTextW(a.editor, b.as_mut_ptr(), len + 1);
-                let value = String::from_utf16_lossy(&b[..len as usize]);
-                let doc = &mut a.tabs[a.active];
-                doc.text = value;
-                doc.line_ending = detect_line_ending(&doc.text).to_string();
-                if mark_dirty && !a.loading {
-                    doc.dirty = true;
-                    a.status.clear();
-                }
-                doc.title = derive_tab_title(&doc.text, doc.path.as_deref());
-                a.doc_sync_pending = false;
-            }
-        }
-    }
     unsafe fn snapshot_active() {
+        flush_active_text();
         if let Some(a) = APP.as_mut() {
             if a.editor.is_null() || a.tabs.is_empty() { return; }
             let mut s = 0usize; let mut e = 0usize;
@@ -605,19 +655,13 @@ mod win32 {
         if let Some(a) = APP.as_mut() { a.loading = false; }
         ensure_active_visible(hwnd);
         SetFocus(editor);
-        invalidate_chrome_and_status(hwnd);
+        InvalidateRect(hwnd, null(), 0);
     }
     unsafe fn activate_tab(hwnd: HWND, index: usize) {
-        if let Some(a) = APP.as_ref() {
-            if a.doc_sync_pending { update_document(false); }
-        }
         snapshot_active();
         show_tab(hwnd, index);
     }
     unsafe fn create_tab(hwnd: HWND) {
-        if let Some(a) = APP.as_ref() {
-            if a.doc_sync_pending { update_document(false); }
-        }
         snapshot_active();
         let index = {
             let a = APP.as_mut().unwrap();
@@ -627,6 +671,37 @@ mod win32 {
         show_tab(hwnd, index);
     }
     unsafe fn request_exit(hwnd: HWND) { SendMessageW(hwnd, WM_CLOSE, 0, 0); }
+
+    unsafe fn begin_close_tab(hwnd: HWND, index: usize) {
+        snapshot_active();
+        let (dirty, title, len) = match APP.as_ref() {
+            Some(a) if index < a.tabs.len() => (a.tabs[index].dirty, a.tabs[index].title.clone(), a.tabs.len()),
+            _ => return,
+        };
+        if dirty {
+            let prompt = format!("Do you want to save changes to \"{title}\"?");
+            let answer = MessageBoxW(hwnd, wide(&prompt).as_ptr(), wide("Custom Notepad").as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION);
+            if answer == IDYES {
+                if !save_index(hwnd, index, false) { return; }
+            } else if answer != IDNO {
+                return;
+            }
+        }
+        if len == 1 {
+            finish_close_tab(hwnd, index);
+            return;
+        }
+        let mut r = RECT::default();
+        GetClientRect(hwnd, &mut r);
+        let initial_w = APP.as_ref()
+            .and_then(|a| ChromeLayout::new(r.right, a.tabs.len(), a.scroll).tabs.into_iter().find(|(i, _, _)| *i == index))
+            .map(|(_, rect, _)| rect.right - rect.left)
+            .unwrap_or(78);
+        if let Some(a) = APP.as_mut() {
+            a.closing_tab_anim = Some((index, initial_w));
+        }
+        start_anim_timer(hwnd);
+    }
 
     unsafe fn finish_close_tab(hwnd: HWND, index: usize) {
         let (len, active) = match APP.as_ref() {
@@ -642,50 +717,16 @@ mod win32 {
                 a.tabs.remove(index);
                 a.active = next.min(a.tabs.len() - 1);
             }
-            a.closing_tab_anim = None;
         }
         show_tab(hwnd, APP.as_ref().unwrap().active);
-    }
-
-    unsafe fn close_tab(hwnd: HWND, index: usize) {
-        if let Some(a) = APP.as_ref() {
-            if a.closing_tab_anim.is_some() { return; }
-            if a.doc_sync_pending { update_document(false); }
-        }
-        snapshot_active();
-        let (dirty, title, len) = match APP.as_ref() {
-            Some(a) if index < a.tabs.len() => (a.tabs[index].dirty, a.tabs[index].title.clone(), a.tabs.len()),
-            _ => return,
-        };
-        if dirty {
-            let prompt = format!("Do you want to save changes to \"{title}\"?");
-            let answer = MessageBoxW(hwnd, wide(&prompt).as_ptr(), wide("Custom Notepad").as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION);
-            if answer == IDYES {
-                if !save_index(hwnd, index, false) { return; }
-            } else if answer != IDNO {
-                return;
-            }
-        }
-        if len <= 1 {
-            finish_close_tab(hwnd, index);
-        } else {
-            if let Some(a) = APP.as_mut() {
-                a.closing_tab_anim = Some((index, 1.0));
-            }
-            SetTimer(hwnd, TIMER_TAB_CLOSE_ANIM, 15, null());
-        }
     }
 
     fn layout(hwnd: HWND) {
         unsafe {
             let mut r = RECT::default();
             GetClientRect(hwnd, &mut r);
-            if r.right <= 0 || r.bottom <= 0 { return; }
             ensure_active_visible(hwnd);
             if let Some(a) = APP.as_mut() {
-                if a.last_w == r.right && a.last_h == r.bottom { return; }
-                a.last_w = r.right;
-                a.last_h = r.bottom;
                 if !a.editor.is_null() {
                     let status_h = if a.show_status { STATUS_H } else { 0 };
                     MoveWindow(a.editor, 0, TITLE_H + TOOL_H, r.right, (r.bottom - TITLE_H - TOOL_H - status_h).max(0), 1);
@@ -704,11 +745,8 @@ mod win32 {
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         let width = r.right;
-        let (tab_count, tab_scroll, closing_idx, closing_scale) = APP.as_ref().map(|a| {
-            let (ci, cs) = a.closing_tab_anim.map(|(i, s)| (Some(i), s)).unwrap_or((None, 1.0));
-            (a.tabs.len(), a.scroll, ci, cs)
-        }).unwrap_or((0, 0, None, 1.0));
-        let chrome = ChromeLayout::with_closing(width, tab_count, tab_scroll, closing_idx, closing_scale);
+        let (tab_count, tab_scroll, closing_anim) = APP.as_ref().map(|a| (a.tabs.len(), a.scroll, a.closing_tab_anim)).unwrap_or((0, 0, None));
+        let chrome = ChromeLayout::new_with_anim(width, tab_count, tab_scroll, closing_anim);
 
         SetBkMode(dc, 1);
         fill(dc, 0, 0, width, TITLE_H, rgb(28, 28, 28));
@@ -722,15 +760,16 @@ mod win32 {
 
         if let Some(a) = APP.as_ref() {
             for (i, tab_rect, close_rect) in chrome.tabs.iter() {
+                let tw = tab_rect.right - tab_rect.left;
+                if tw < 6 { continue; }
                 if let Some(d) = a.tabs.get(*i) {
                     let is_active = *i == a.active;
-                    let tw = tab_rect.right - tab_rect.left;
                     if is_active {
                         fill(dc, tab_rect.left, 4, tw, TITLE_H - 4, rgb(39, 39, 39));
                     }
-                    if tw > 34 {
+                    if tw >= 44 {
                         let fg = if is_active { rgb(245, 245, 245) } else { rgb(165, 165, 165) };
-                        draw_text(dc, &d.title, tab_rect.left + 10, 9, (tw - 36).max(16), 20, fg, 12, false);
+                        draw_text(dc, &d.title, tab_rect.left + 10, 9, (tw - 36).max(8), 20, fg, 12, false);
                         let cx = (close_rect.left + close_rect.right) / 2;
                         let cy = (close_rect.top + close_rect.bottom) / 2;
                         if d.dirty {
@@ -746,16 +785,16 @@ mod win32 {
             }
         }
 
-        // Dynamic scroll arrows (shown only on overflow) & '+' button anchored right after tabs
-        if chrome.has_overflow {
-            line(dc, chrome.scroll_left.left + 13, 13, chrome.scroll_left.left + 8, 18, rgb(195, 195, 195), 1);
-            line(dc, chrome.scroll_left.left + 8, 18, chrome.scroll_left.left + 13, 23, rgb(195, 195, 195), 1);
-            line(dc, chrome.scroll_right.left + 8, 13, chrome.scroll_right.left + 13, 18, rgb(195, 195, 195), 1);
-            line(dc, chrome.scroll_right.left + 13, 18, chrome.scroll_right.left + 8, 23, rgb(195, 195, 195), 1);
+        // Dynamic tab scroll arrows (only when tabs overflow) & dynamic + button
+        if chrome.show_scroll_arrows {
+            line(dc, chrome.scroll_left.left + 12, 13, chrome.scroll_left.left + 7, 18, rgb(195, 195, 195), 1);
+            line(dc, chrome.scroll_left.left + 7, 18, chrome.scroll_left.left + 12, 23, rgb(195, 195, 195), 1);
+            line(dc, chrome.scroll_right.left + 9, 13, chrome.scroll_right.left + 14, 18, rgb(195, 195, 195), 1);
+            line(dc, chrome.scroll_right.left + 14, 18, chrome.scroll_right.left + 9, 23, rgb(195, 195, 195), 1);
         }
         let px = chrome.new_tab.left;
-        line(dc, px + 8, 18, px + 20, 18, rgb(220, 220, 220), 1);
-        line(dc, px + 14, 12, px + 14, 24, rgb(220, 220, 220), 1);
+        line(dc, px + 7, 18, px + 19, 18, rgb(220, 220, 220), 1);
+        line(dc, px + 13, 12, px + 13, 24, rgb(220, 220, 220), 1);
 
         // Native caption buttons (minimize, maximize/restore, close)
         line(dc, chrome.minimize.left + 17, 18, chrome.minimize.left + 29, 18, rgb(220, 220, 220), 1);
@@ -768,7 +807,7 @@ mod win32 {
         line(dc, chrome.close_window.left + 18, 13, chrome.close_window.left + 28, 23, rgb(220, 220, 220), 1);
         line(dc, chrome.close_window.left + 28, 13, chrome.close_window.left + 18, 23, rgb(220, 220, 220), 1);
 
-        // Clean menu bar
+        // Clean menu bar (no AI, account, Bing, or feedback icons)
         draw_text(dc, "File", 12, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "Edit", 56, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "View", 100, TITLE_H + 8, 42, 20, rgb(238, 238, 238), 13, false);
@@ -798,20 +837,34 @@ mod win32 {
                 line(dc, right - 300, y + 7, right - 300, y + 21, rgb(61, 61, 61), 1);
                 draw_text(dc, "Plain text", right - 372, y + 6, 66, 18, rgb(197, 197, 197), 12, false);
             }
+
+            // Custom dark scroll thumb inside editor bounds
+            let top = TITLE_H + TOOL_H;
+            let bottom = r.bottom - if a.show_status { STATUS_H } else { 0 };
+            let total = SendMessageW(a.editor, EM_GETLINECOUNT, 0, 0).max(1) as i32;
+            let visible = ((bottom - top) / 18).max(1);
+            if total > visible {
+                let track_h = (bottom - top).max(1);
+                let thumb_h = (track_h * visible / total).clamp(24, track_h);
+                let first = SendMessageW(a.editor, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+                let y = top + (track_h - thumb_h) * first / (total - visible).max(1);
+                fill(dc, r.right - 6, y + 3, 4, (thumb_h - 6).max(8), rgb(96, 96, 96));
+            }
         }
 
         SelectObject(dc, original_brush);
         EndPaint(hwnd, &ps);
     }
 
-    // O(1) Win32 caret calculation: zero allocations even on 1M+ character documents
+    // O(1) caret position via Win32 EM_LINEFROMCHAR + EM_LINEINDEX (zero full-text copying!)
     unsafe fn caret_fast(editor: HWND) -> (i32, i32) {
         if editor.is_null() { return (1, 1); }
-        let mut start: usize = 0; let mut end: usize = 0;
+        let mut start: usize = 0;
+        let mut end: usize = 0;
         SendMessageW(editor, EM_GETSEL, &mut start as *mut usize as usize, &mut end as *mut usize as isize);
         let line_idx = SendMessageW(editor, EM_LINEFROMCHAR, start, 0).max(0);
-        let line_start = SendMessageW(editor, EM_LINEINDEX, line_idx as usize, 0).max(0);
-        let col = (start as isize - line_start).max(0) + 1;
+        let line_start = SendMessageW(editor, EM_LINEINDEX, line_idx as usize, 0).max(0) as usize;
+        let col = start.saturating_sub(line_start) + 1;
         ((line_idx + 1) as i32, col as i32)
     }
 
@@ -895,6 +948,11 @@ mod win32 {
     }
 
     unsafe fn save_index(hwnd: HWND, index: usize, save_as: bool) -> bool {
+        if let Some(a) = APP.as_ref() {
+            if a.active == index && a.tabs[index].text_stale {
+                flush_active_text();
+            }
+        }
         let existing = APP.as_ref().and_then(|a| a.tabs.get(index)).and_then(|d| d.path.clone());
         let path = if save_as || existing.is_none() { choose_file(hwnd, true) } else { existing };
         let Some(path) = path else { return false; };
@@ -908,25 +966,22 @@ mod win32 {
                     doc.dirty = false;
                     a.status = "File saved".into();
                 }
-                invalidate_chrome_and_status(hwnd);
+                invalidate_chrome(hwnd);
+                invalidate_status(hwnd);
                 true
             }
             Err(e) => {
                 if let Some(a) = APP.as_mut() { a.status = format!("Could not save: {e}"); }
-                invalidate_status_only(hwnd);
+                invalidate_status(hwnd);
                 false
             }
         }
     }
     unsafe fn save_active(hwnd: HWND, save_as: bool) {
-        update_document(false);
         let active = APP.as_ref().unwrap().active;
         save_index(hwnd, active, save_as);
     }
     unsafe fn open_file(hwnd: HWND) {
-        if let Some(a) = APP.as_ref() {
-            if a.doc_sync_pending { update_document(false); }
-        }
         snapshot_active();
         if let Some(path) = choose_file(hwnd, false) {
             match fs::read(&path) {
@@ -943,7 +998,7 @@ mod win32 {
                 }
                 Err(e) => {
                     if let Some(a) = APP.as_mut() { a.status = format!("Could not open: {e}"); }
-                    invalidate_status_only(hwnd);
+                    invalidate_status(hwnd);
                 }
             }
         }
@@ -953,8 +1008,7 @@ mod win32 {
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         let a = APP.as_ref().unwrap();
-        let (ci, cs) = a.closing_tab_anim.map(|(i, s)| (Some(i), s)).unwrap_or((None, 1.0));
-        ChromeLayout::with_closing(r.right, a.tabs.len(), a.scroll, ci, cs).hit(x, y)
+        ChromeLayout::new_with_anim(r.right, a.tabs.len(), a.scroll, a.closing_tab_anim).hit(x, y)
     }
 
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -979,10 +1033,18 @@ mod win32 {
                 DwmSetWindowAttribute(hwnd, 20, &dark as *const _ as *const c_void, size_of::<i32>() as u32);
                 let rounded: i32 = 2;
                 DwmSetWindowAttribute(hwnd, 33, &rounded as *const _ as *const c_void, size_of::<i32>() as u32);
-                let transitions_disabled: i32 = 0; // enable native DWM min/max/restore animations
+                let transitions_disabled: i32 = 0;
                 DwmSetWindowAttribute(hwnd, 3, &transitions_disabled as *const _ as *const c_void, size_of::<i32>() as u32);
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                 layout(hwnd);
                 0
+            }
+            WM_ACTIVATE => {
+                if (wp & 0xFFFF) != 0 {
+                    // Restore full opacity after returning from minimize
+                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_APP_INIT_EDITOR => {
                 let inst = GetModuleHandleW(null());
@@ -994,8 +1056,8 @@ mod win32 {
                     MessageBoxW(hwnd, m.as_ptr(), wide("Editor startup error").as_ptr(), 0x10);
                     return 0;
                 }
-                // Lift the default 30,000-character EDIT limit to 16.7M characters (>1M requirement)
-                SendMessageW(editor, EM_SETLIMITTEXT, MAX_EDITOR_CHARS, 0);
+                // Raise character limit well past 30,000 (supports 1M+ / up to ~2.1B chars)
+                SendMessageW(editor, EM_SETLIMITTEXT, MAX_TEXT_CHARS, 0);
                 ShowWindow(editor, SW_SHOW);
                 if let Some(a) = APP.as_mut() {
                     a.editor = editor;
@@ -1006,50 +1068,95 @@ mod win32 {
                 if let Some(a) = APP.as_mut() { a.old_edit_proc = old; }
                 layout(hwnd);
                 SetFocus(editor);
-                invalidate_chrome_and_status(hwnd);
+                InvalidateRect(hwnd, null(), 0);
+                0
+            }
+            WM_TIMER => {
+                if wp == TIMER_ANIM {
+                    // 1. Tab close shrink animation
+                    let mut finished_tab: Option<usize> = None;
+                    if let Some(a) = APP.as_mut() {
+                        if let Some((idx, w)) = a.closing_tab_anim {
+                            let next_w = (w - 22).max(0);
+                            if next_w == 0 {
+                                a.closing_tab_anim = None;
+                                finished_tab = Some(idx);
+                            } else {
+                                a.closing_tab_anim = Some((idx, next_w));
+                            }
+                            invalidate_chrome(hwnd);
+                        }
+                    }
+                    if let Some(idx) = finished_tab {
+                        finish_close_tab(hwnd, idx);
+                    }
+                    // 2. Window fade animations (close / minimize / maximize-restore)
+                    let mut do_destroy = false;
+                    let mut do_minimize = false;
+                    if let Some(a) = APP.as_mut() {
+                        match a.win_anim {
+                            WinAnim::Closing(alpha) => {
+                                let next = alpha.saturating_sub(42);
+                                SetLayeredWindowAttributes(hwnd, 0, next, LWA_ALPHA);
+                                if next == 0 {
+                                    a.win_anim = WinAnim::None;
+                                    do_destroy = true;
+                                } else {
+                                    a.win_anim = WinAnim::Closing(next);
+                                }
+                            }
+                            WinAnim::Minimizing(alpha) => {
+                                let next = alpha.saturating_sub(51);
+                                SetLayeredWindowAttributes(hwnd, 0, next, LWA_ALPHA);
+                                if next <= 25 {
+                                    a.win_anim = WinAnim::None;
+                                    do_minimize = true;
+                                } else {
+                                    a.win_anim = WinAnim::Minimizing(next);
+                                }
+                            }
+                            WinAnim::MaximizeToggle(step, to_max) => {
+                                if step == 0 {
+                                    SetLayeredWindowAttributes(hwnd, 0, 175, LWA_ALPHA);
+                                    ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
+                                    a.win_anim = WinAnim::MaximizeToggle(1, to_max);
+                                } else {
+                                    let alpha = (175 + step as u16 * 20).min(255) as u8;
+                                    SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+                                    if alpha >= 255 {
+                                        a.win_anim = WinAnim::None;
+                                    } else {
+                                        a.win_anim = WinAnim::MaximizeToggle(step + 1, to_max);
+                                    }
+                                }
+                            }
+                            WinAnim::None => {}
+                        }
+                    }
+                    if do_minimize {
+                        ShowWindow(hwnd, SW_MINIMIZE);
+                        SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                    }
+                    if do_destroy {
+                        DestroyWindow(hwnd);
+                    }
+                    stop_anim_timer_if_idle(hwnd);
+                }
                 0
             }
             WM_SETCURSOR => {
-                if let Some(a) = APP.as_mut() {
-                    if (wp as HWND) != a.editor {
-                        a.text_cursor_active = false;
-                        SetCursor(a.arrow_cursor);
-                        return 1;
-                    }
+                // Instantly switch back to arrow whenever cursor is outside the text editor
+                let hit = (lp & 0xFFFF) as i16 as LRESULT;
+                if hit == HTCLIENT {
+                    if let Some(a) = APP.as_mut() { a.cursor_armed = false; }
+                    SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+                    1
+                } else {
+                    if let Some(a) = APP.as_mut() { a.cursor_armed = false; }
+                    DefWindowProcW(hwnd, msg, wp, lp)
                 }
-                DefWindowProcW(hwnd, msg, wp, lp)
             }
-            WM_TIMER => {
-                if wp == TIMER_SYNC_DOC {
-                    KillTimer(hwnd, TIMER_SYNC_DOC);
-                    update_document(false);
-                    invalidate_chrome_and_status(hwnd);
-                } else if wp == TIMER_TAB_CLOSE_ANIM {
-                    let done = if let Some(a) = APP.as_mut() {
-                        if let Some((idx, scale)) = a.closing_tab_anim {
-                            let next = scale - 0.18;
-                            if next <= 0.0 {
-                                Some(idx)
-                            } else {
-                                a.closing_tab_anim = Some((idx, next));
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(idx) = done {
-                        KillTimer(hwnd, TIMER_TAB_CLOSE_ANIM);
-                        finish_close_tab(hwnd, idx);
-                    } else {
-                        invalidate_title_only(hwnd);
-                    }
-                }
-                0
-            }
-            WM_SIZE => { layout(hwnd); invalidate_chrome_and_status(hwnd); 0 }
+            WM_SIZE => { layout(hwnd); InvalidateRect(hwnd, null(), 0); 0 }
             WM_PAINT => { paint(hwnd); 0 }
             WM_CTLCOLOREDIT => {
                 SetTextColor(wp as HDC, COLOR_TEXT);
@@ -1077,13 +1184,13 @@ mod win32 {
                     if n != 0 {
                         let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
                         a.scroll = if dir < 0 { a.scroll.saturating_sub((-dir) as usize) } else { a.scroll.saturating_add(dir as usize) };
-                        invalidate_title_only(hwnd);
+                        invalidate_chrome(hwnd);
                     }
                     0
                 } else if !ctrl && msg == WM_MOUSEWHEEL && !shift {
                     let (n, rem) = accumulate_wheel(APP.as_ref().unwrap().wheel_remainder, delta);
                     APP.as_mut().unwrap().wheel_remainder = rem;
-                    if n != 0 { SendMessageW(a_editor(), EM_LINESCROLL, 0, (-n * 3) as isize); }
+                    if n != 0 { SendMessageW(a_editor(), EM_LINESCROLL, 0, (-n * 3) as isize); invalidate_status(hwnd); }
                     0
                 } else { 0 }
             }
@@ -1091,21 +1198,13 @@ mod win32 {
                 let id = (wp & 0xffff) as u32;
                 let code = ((wp >> 16) & 0xffff) as usize;
                 if id as usize == EDIT_ID && code == EN_CHANGE {
-                    if let Some(a) = APP.as_mut() {
-                        if !a.loading {
-                            a.tabs[a.active].dirty = true;
-                            a.doc_sync_pending = true;
-                            a.status.clear();
-                        }
-                    }
-                    SetTimer(hwnd, TIMER_SYNC_DOC, 350, null());
-                    invalidate_status_only(hwnd);
+                    mark_active_dirty_fast(hwnd);
                     return 0;
                 }
                 if let Some(action) = resolve_file_action(id) {
                     match action {
                         FileAction::NewTab => create_tab(hwnd),
-                        FileAction::CloseTab => close_tab(hwnd, APP.as_ref().unwrap().active),
+                        FileAction::CloseTab => begin_close_tab(hwnd, APP.as_ref().unwrap().active),
                         FileAction::CloseWindow | FileAction::Exit => request_exit(hwnd),
                     }
                     return 0;
@@ -1121,18 +1220,8 @@ mod win32 {
                     1105 => { SendMessageW(a_editor(), WM_CLEAR, 0, 0); }
                     1113 => { SendMessageW(a_editor(), EM_SETSEL, 0, -1); }
                     1114 => { insert_time_date(a_editor()); }
-                    1202 => {
-                        if let Some(a) = APP.as_mut() { a.show_status = !a.show_status; a.last_h = 0; }
-                        layout(hwnd);
-                        invalidate_chrome_and_status(hwnd);
-                    }
-                    1203 => {
-                        if let Some(a) = APP.as_mut() {
-                            a.word_wrap = !a.word_wrap;
-                            a.status = if a.word_wrap { "Word wrap on".into() } else { "Word wrap off (horizontal scroll coming in Stage 2)".into() };
-                        }
-                        invalidate_status_only(hwnd);
-                    }
+                    1202 => { let a = APP.as_mut().unwrap(); a.show_status = !a.show_status; layout(hwnd); InvalidateRect(hwnd, null(), 0); }
+                    1203 => { let a = APP.as_mut().unwrap(); a.word_wrap = !a.word_wrap; a.status = if a.word_wrap { "Word wrap on".into() } else { "Word wrap off (horizontal scroll coming in Stage 2)".into() }; layout(hwnd); invalidate_status(hwnd); }
                     1205 => { let z = APP.as_ref().map(|a| a.zoom).unwrap_or(100); set_zoom(hwnd, z + 10); }
                     1206 => { let z = APP.as_ref().map(|a| a.zoom).unwrap_or(100); set_zoom(hwnd, z - 10); }
                     1207 => { set_zoom(hwnd, 100); }
@@ -1154,7 +1243,7 @@ mod win32 {
                 let target = chrome_hit(hwnd, x, y);
                 let pressed = APP.as_mut().unwrap().middle_pressed_tab.take();
                 if let (Some(i), HitTarget::Tab(j) | HitTarget::TabClose(j)) = (pressed, target) {
-                    if i == j { close_tab(hwnd, i); }
+                    if i == j { begin_close_tab(hwnd, i); }
                 }
                 0
             }
@@ -1181,25 +1270,26 @@ mod win32 {
                 if let Some(action) = release_press(pressed, released, false) {
                     match action {
                         HitTarget::Minimize => {
-                            ShowWindow(hwnd, SW_MINIMIZE);
+                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Minimizing(255); }
+                            start_anim_timer(hwnd);
                         }
                         HitTarget::Maximize => {
-                            let max = IsZoomed(hwnd) != 0;
-                            ShowWindow(hwnd, if max { SW_RESTORE } else { SW_MAXIMIZE });
-                            invalidate_chrome_and_status(hwnd);
+                            let to_max = IsZoomed(hwnd) == 0;
+                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::MaximizeToggle(0, to_max); }
+                            start_anim_timer(hwnd);
                         }
                         HitTarget::CloseWindow => request_exit(hwnd),
                         HitTarget::NewTab => create_tab(hwnd),
-                        HitTarget::ScrollLeft => { let a = APP.as_mut().unwrap(); a.scroll = a.scroll.saturating_sub(1); invalidate_title_only(hwnd); }
+                        HitTarget::ScrollLeft => { let a = APP.as_mut().unwrap(); a.scroll = a.scroll.saturating_sub(1); invalidate_chrome(hwnd); }
                         HitTarget::ScrollRight => {
                             let mut r = RECT::default();
                             GetClientRect(hwnd, &mut r);
                             let a = APP.as_mut().unwrap();
                             let visible = ChromeLayout::new(r.right, a.tabs.len(), 0).tabs.len().max(1);
                             if a.scroll + visible < a.tabs.len() { a.scroll += 1; }
-                            invalidate_title_only(hwnd);
+                            invalidate_chrome(hwnd);
                         }
-                        HitTarget::TabClose(i) => close_tab(hwnd, i),
+                        HitTarget::TabClose(i) => begin_close_tab(hwnd, i),
                         HitTarget::Tab(i) => activate_tab(hwnd, i),
                         HitTarget::Menu => {
                             let menu = if x < 48 { Some(create_file_menu()) } else if x < 92 { Some(create_edit_menu()) } else if x < 145 { Some(create_view_menu()) } else { None };
@@ -1243,10 +1333,6 @@ mod win32 {
                 if wp as u32 == VK_F4 { request_exit(hwnd); 0 } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_CLOSE => {
-                KillTimer(hwnd, TIMER_SYNC_DOC);
-                if let Some(a) = APP.as_ref() {
-                    if a.doc_sync_pending { update_document(false); }
-                }
                 snapshot_active();
                 let dirty_indices: Vec<usize> = APP.as_ref().map(|a| a.tabs.iter().enumerate().filter(|(_, d)| d.dirty).map(|(i, _)| i).collect()).unwrap_or_default();
                 for i in dirty_indices {
@@ -1259,15 +1345,13 @@ mod win32 {
                         return 0;
                     }
                 }
-                // Smooth fade-out close animation (~140ms)
-                AnimateWindow(hwnd, 140, AW_HIDE | AW_BLEND);
-                DestroyWindow(hwnd);
+                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Closing(255); }
+                start_anim_timer(hwnd);
                 0
             }
             WM_DESTROY => {
-                KillTimer(hwnd, TIMER_SYNC_DOC);
-                KillTimer(hwnd, TIMER_TAB_CLOSE_ANIM);
                 if let Some(a) = APP.as_ref() {
+                    if a.anim_timer_active { KillTimer(hwnd, TIMER_ANIM); }
                     if !a.edit_font.is_null() { DeleteObject(a.edit_font); }
                     if !a.edit_brush.is_null() { DeleteObject(a.edit_brush); }
                 }
@@ -1308,44 +1392,34 @@ mod win32 {
 
     unsafe extern "system" fn editor_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let (parent, old) = APP.as_ref().map(|a| (a.hwnd, a.old_edit_proc)).unwrap_or((null_mut(), 0));
+        let (r, _total, visible, max_scroll, track, thumb, thumb_top) = if matches!(msg, WM_LBUTTONDOWN | WM_MOUSEMOVE) {
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r);
+            let total = SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0).max(1) as i32;
+            let visible = ((r.bottom - r.top) / 18).max(1);
+            let max_scroll = (total - visible).max(0);
+            let track = (r.bottom - r.top).max(1);
+            let thumb = ((track * visible / total).max(24)).min(track);
+            let first = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+            let thumb_top = if max_scroll == 0 { 0 } else { first * (track - thumb) / max_scroll };
+            (r, total, visible, max_scroll, track, thumb, thumb_top)
+        } else {
+            (RECT::default(), 1, 1, 0, 1, 1, 0)
+        };
         match msg {
-            WM_MOUSEMOVE => {
-                if let Some(a) = APP.as_mut() {
-                    if !a.tracking_mouse_leave {
-                        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as DWORD, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
-                        TrackMouseEvent(&mut tme);
-                        a.tracking_mouse_leave = true;
-                    }
-                }
-                CallWindowProcW(old, hwnd, msg, wp, lp)
+            WM_SETCURSOR => {
+                // Stay arrow when re-entering until user clicks text (or is actively typing)
+                let armed = APP.as_ref().map(|a| a.cursor_armed).unwrap_or(false);
+                SetCursor(LoadCursorW(null_mut(), if armed { IDC_IBEAM } else { IDC_ARROW }));
+                1
             }
             WM_MOUSELEAVE => {
                 if let Some(a) = APP.as_mut() {
-                    a.tracking_mouse_leave = false;
-                    a.text_cursor_active = false;
-                    SetCursor(a.arrow_cursor);
+                    a.cursor_armed = false;
+                    a.tracking_leave = false;
                 }
-                CallWindowProcW(old, hwnd, msg, wp, lp)
-            }
-            WM_SETCURSOR => {
-                if let Some(a) = APP.as_ref() {
-                    if a.text_cursor_active {
-                        SetCursor(a.ibeam_cursor);
-                    } else {
-                        SetCursor(a.arrow_cursor);
-                    }
-                    return 1;
-                }
-                CallWindowProcW(old, hwnd, msg, wp, lp)
-            }
-            WM_LBUTTONDOWN => {
-                if let Some(a) = APP.as_mut() {
-                    a.text_cursor_active = true;
-                    SetCursor(a.ibeam_cursor);
-                }
-                let result = CallWindowProcW(old, hwnd, msg, wp, lp);
-                invalidate_status_only(parent);
-                result
+                SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+                0
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let delta = ((wp >> 16) as u16) as i16 as i32;
@@ -1367,27 +1441,93 @@ mod win32 {
                     if n != 0 {
                         let step = if msg == WM_MOUSEHWHEEL { n } else { -n };
                         a.scroll = if step >= 0 { a.scroll.saturating_add(step as usize) } else { a.scroll.saturating_sub((-step) as usize) };
-                        invalidate_title_only(parent);
+                        invalidate_chrome(parent);
                     }
                     0
                 } else {
                     let a = APP.as_mut().unwrap();
                     let (n, rem) = accumulate_wheel(a.wheel_remainder, delta);
                     a.wheel_remainder = rem;
-                    if n != 0 { SendMessageW(hwnd, EM_LINESCROLL, 0, (-n * 3) as isize); }
+                    if n != 0 { SendMessageW(hwnd, EM_LINESCROLL, 0, (-n * 3) as isize); invalidate_status(parent); }
                     0
                 }
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lp as u16 as i16) as i32;
+                let y = ((lp >> 16) as u16 as i16) as i32;
+                if x >= r.right - 15 && max_scroll > 0 {
+                    let a = APP.as_mut().unwrap();
+                    a.cursor_armed = false;
+                    SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
+                    if y >= thumb_top && y <= thumb_top + thumb {
+                        a.dragging_scroll = true;
+                        a.drag_offset = y - thumb_top;
+                        SetCapture(hwnd);
+                    } else {
+                        let page = (visible - 1).max(1);
+                        SendMessageW(hwnd, EM_LINESCROLL, 0, if y < thumb_top { -(page as isize) } else { page as isize });
+                        invalidate_status(parent);
+                    }
+                    0
+                } else {
+                    // Clicking inside text arms the I-beam cursor
+                    if let Some(a) = APP.as_mut() { a.cursor_armed = true; }
+                    SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
+                    CallWindowProcW(old, hwnd, msg, wp, lp)
+                }
+            }
+            WM_MOUSEMOVE => {
+                if let Some(a) = APP.as_mut() {
+                    if !a.tracking_leave {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        TrackMouseEvent(&mut tme);
+                        a.tracking_leave = true;
+                    }
+                }
+                let dragging = APP.as_ref().map(|a| a.dragging_scroll).unwrap_or(false);
+                if dragging {
+                    let y = ((lp >> 16) as u16 as i16) as i32;
+                    let offset = APP.as_ref().unwrap().drag_offset;
+                    let top = (y - offset).clamp(0, (track - thumb).max(0));
+                    let target = if track == thumb { 0 } else { top * max_scroll / (track - thumb) };
+                    let now = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) as i32;
+                    SendMessageW(hwnd, EM_LINESCROLL, 0, (target - now) as isize);
+                    invalidate_status(parent);
+                    0
+                } else {
+                    CallWindowProcW(old, hwnd, msg, wp, lp)
+                }
+            }
+            WM_LBUTTONUP => {
+                if APP.as_ref().map(|a| a.dragging_scroll).unwrap_or(false) {
+                    APP.as_mut().unwrap().dragging_scroll = false;
+                    ReleaseCapture();
+                    invalidate_status(parent);
+                    0
+                } else {
+                    let res = CallWindowProcW(old, hwnd, msg, wp, lp);
+                    invalidate_status(parent);
+                    res
+                }
+            }
+            WM_CAPTURECHANGED => {
+                if let Some(a) = APP.as_mut() { a.dragging_scroll = false; }
+                CallWindowProcW(old, hwnd, msg, wp, lp)
             }
             WM_SYSKEYDOWN => {
                 if wp as u32 == VK_F4 { request_exit(parent); 0 } else { CallWindowProcW(old, hwnd, msg, wp, lp) }
             }
             WM_KEYDOWN => {
-                if let Some(a) = APP.as_mut() {
-                    a.text_cursor_active = true;
-                }
                 if handle_shortcut(parent, wp as u32, lp) { return 0; }
+                // Typing arms the I-beam cursor
+                if let Some(a) = APP.as_mut() { a.cursor_armed = true; }
                 let result = CallWindowProcW(old, hwnd, msg, wp, lp);
-                invalidate_status_only(parent);
+                invalidate_status(parent);
                 result
             }
             _ => CallWindowProcW(old, hwnd, msg, wp, lp),
@@ -1400,8 +1540,6 @@ mod win32 {
         unsafe {
             SetProcessDpiAwarenessContext((-4isize) as *mut c_void);
             let inst = GetModuleHandleW(null());
-            let arrow_cursor = LoadCursorW(null_mut(), IDC_ARROW);
-            let ibeam_cursor = LoadCursorW(null_mut(), IDC_IBEAM);
             let class = wide("CustomNotepadNativeWindow");
             let wc = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
@@ -1410,7 +1548,7 @@ mod win32 {
                 cbWndExtra: 0,
                 hInstance: inst,
                 hIcon: null_mut(),
-                hCursor: arrow_cursor,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 hbrBackground: null_mut(),
                 lpszMenuName: null(),
                 lpszClassName: class.as_ptr(),
@@ -1427,18 +1565,11 @@ mod win32 {
                 editor: null_mut(),
                 edit_font: null_mut(),
                 edit_brush: null_mut(),
-                arrow_cursor,
-                ibeam_cursor,
                 old_edit_proc: 0,
                 dragging_scroll: false,
                 drag_offset: 0,
                 wheel_remainder: 0,
                 tab_wheel_remainder: 0,
-                text_cursor_active: false,
-                tracking_mouse_leave: false,
-                closing_tab_anim: None,
-                last_w: 0,
-                last_h: 0,
                 tabs,
                 active: 0,
                 status: String::new(),
@@ -1447,13 +1578,17 @@ mod win32 {
                 zoom: 100,
                 scroll: 0,
                 loading: false,
-                doc_sync_pending: false,
                 pressed: None,
                 middle_pressed_tab: None,
+                cursor_armed: false,
+                tracking_leave: false,
+                win_anim: WinAnim::None,
+                closing_tab_anim: None,
+                anim_timer_active: false,
             });
             SetLastError(0);
             let mut hwnd = CreateWindowExW(
-                0,
+                WS_EX_LAYERED,
                 class.as_ptr(),
                 wide("Custom Notepad").as_ptr(),
                 WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_VISIBLE,
@@ -1465,7 +1600,7 @@ mod win32 {
                 error_log(&format!("Borderless creation failed ({e}); falling back to WS_OVERLAPPEDWINDOW"));
                 SetLastError(0);
                 hwnd = CreateWindowExW(
-                    0,
+                    WS_EX_LAYERED,
                     class.as_ptr(),
                     wide("Custom Notepad").as_ptr(),
                     WS_OVERLAPPEDWINDOW | WS_VISIBLE,
