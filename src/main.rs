@@ -72,11 +72,81 @@ pub fn decode_file_bytes(bytes: &[u8]) -> (String, &'static str, &'static str) {
     (text, encoding, eol)
 }
 
+pub fn wrap_markdown(selected: &str, prefix: &str, suffix: &str) -> String {
+    if !prefix.is_empty() && !suffix.is_empty() && selected.starts_with(prefix) && selected.ends_with(suffix) && selected.len() >= prefix.len() + suffix.len() {
+        selected[prefix.len()..selected.len() - suffix.len()].to_string()
+    } else {
+        format!("{prefix}{selected}{suffix}")
+    }
+}
+
+pub fn strip_markdown_formatting(input: &str) -> String {
+    let mut out = Vec::new();
+    for line in input.split('\n') {
+        let mut s = line.trim_end_matches('\r');
+        let had_cr = line.ends_with('\r');
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("- [ ] ").or_else(|| trimmed.strip_prefix("- [x] ")).or_else(|| trimmed.strip_prefix("- [X] ")) {
+            s = rest;
+        } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+            s = rest;
+        } else {
+            let mut hash_count = 0;
+            for b in trimmed.bytes() {
+                if b == b'#' { hash_count += 1; } else { break; }
+            }
+            if hash_count > 0 && hash_count <= 6 && trimmed.as_bytes().get(hash_count) == Some(&b' ') {
+                s = &trimmed[hash_count + 1..];
+            } else {
+                let digit_count = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if digit_count > 0 && trimmed.as_bytes().get(digit_count) == Some(&b'.') && trimmed.as_bytes().get(digit_count + 1) == Some(&b' ') {
+                    s = &trimmed[digit_count + 2..];
+                }
+            }
+        }
+        let cleaned = s.replace("**", "").replace("~~", "").replace('*', "");
+        if had_cr {
+            out.push(format!("{cleaned}\r"));
+        } else {
+            out.push(cleaned);
+        }
+    }
+    out.join("\n")
+}
+
+pub fn make_markdown_table(rows: usize, cols: usize) -> String {
+    let r = rows.clamp(1, 10);
+    let c = cols.clamp(1, 10);
+    let mut s = String::new();
+    s.push('|');
+    for i in 1..=c {
+        s.push_str(&format!(" Col {i} |"));
+    }
+    s.push_str("\r\n|");
+    for _ in 0..c {
+        s.push_str(" --- |");
+    }
+    for _ in 0..r {
+        s.push_str("\r\n|");
+        for _ in 0..c {
+            s.push_str("   |");
+        }
+    }
+    s.push_str("\r\n");
+    s
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UiRect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
 impl UiRect { pub fn contains(self, x: i32, y: i32) -> bool { x >= self.left && x < self.right && y >= self.top && y < self.bottom } }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HitTarget { Minimize, Maximize, CloseWindow, NewTab, ScrollLeft, ScrollRight, TabClose(usize), Tab(usize), Menu, CaptionDrag, Client }
+pub enum HitTarget {
+    Minimize, Maximize, CloseWindow, NewTab, ScrollLeft, ScrollRight,
+    TabClose(usize), Tab(usize),
+    Menu,
+    FmtHeading, FmtList, FmtBold, FmtItalic, FmtStrike, FmtLink, FmtTable, FmtClear,
+    CaptionDrag, Client,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChromeLayout {
     pub minimize: UiRect,
@@ -88,6 +158,14 @@ pub struct ChromeLayout {
     pub show_scroll_arrows: bool,
     pub visible_count: usize,
     pub tabs: Vec<(usize, UiRect, UiRect)>,
+    pub fmt_heading: UiRect,
+    pub fmt_list: UiRect,
+    pub fmt_bold: UiRect,
+    pub fmt_italic: UiRect,
+    pub fmt_strike: UiRect,
+    pub fmt_link: UiRect,
+    pub fmt_table: UiRect,
+    pub fmt_clear: UiRect,
 }
 impl ChromeLayout {
     pub fn new(width: i32, tab_count: usize, scroll: usize) -> Self {
@@ -98,13 +176,14 @@ impl ChromeLayout {
         let max_tab_end = (caption_x - 56).max(65 + 78);
         let base_start = 43;
         let avail_no_arrows = (max_tab_end - base_start).max(78);
-        let needs_scroll = tab_count > 0 && (avail_no_arrows / tab_count as i32) < 78;
+        // Show left/right scroll arrows starting at 11 tabs OR whenever tabs overflow
+        let needs_scroll = tab_count >= 11 || (tab_count > 0 && (avail_no_arrows / tab_count as i32) < 78);
         let start = if needs_scroll { 65 } else { base_start };
         let avail = (max_tab_end - start).max(78);
         let tab_w = if tab_count == 0 {
             180
         } else if needs_scroll {
-            78
+            (avail / tab_count as i32).clamp(78, 130)
         } else {
             (avail / tab_count as i32).clamp(78, 180)
         };
@@ -138,6 +217,11 @@ impl ChromeLayout {
                 strip_right + 4,
             )
         };
+
+        // Centered formatting toolbar (H1, List, B, I, S, Link, Table, Clear)
+        let cx = (width / 2).max(340);
+        let fmt_top = 38;
+        let fmt_bot = 74;
         Self {
             minimize: UiRect { left: width - 138, top: 0, right: width - 92, bottom: 38 },
             maximize: UiRect { left: width - 92, top: 0, right: width - 46, bottom: 38 },
@@ -148,6 +232,14 @@ impl ChromeLayout {
             show_scroll_arrows: needs_scroll,
             visible_count: visible,
             tabs,
+            fmt_heading: UiRect { left: cx - 160, top: fmt_top, right: cx - 116, bottom: fmt_bot },
+            fmt_list:    UiRect { left: cx - 112, top: fmt_top, right: cx - 68,  bottom: fmt_bot },
+            fmt_bold:    UiRect { left: cx - 62,  top: fmt_top, right: cx - 32,  bottom: fmt_bot },
+            fmt_italic:  UiRect { left: cx - 30,  top: fmt_top, right: cx,       bottom: fmt_bot },
+            fmt_strike:  UiRect { left: cx + 2,   top: fmt_top, right: cx + 32,  bottom: fmt_bot },
+            fmt_link:    UiRect { left: cx + 36,  top: fmt_top, right: cx + 68,  bottom: fmt_bot },
+            fmt_table:   UiRect { left: cx + 72,  top: fmt_top, right: cx + 112, bottom: fmt_bot },
+            fmt_clear:   UiRect { left: cx + 116, top: fmt_top, right: cx + 152, bottom: fmt_bot },
         }
     }
     pub fn hit(&self, x: i32, y: i32) -> HitTarget {
@@ -163,7 +255,19 @@ impl ChromeLayout {
             if close.contains(x, y) { return HitTarget::TabClose(*i); }
             if tab.contains(x, y) { return HitTarget::Tab(*i); }
         }
-        if y < 38 { HitTarget::CaptionDrag } else if y < 74 { HitTarget::Menu } else { HitTarget::Client }
+        if y < 38 { return HitTarget::CaptionDrag; }
+        if y < 74 {
+            if self.fmt_heading.contains(x, y) { return HitTarget::FmtHeading; }
+            if self.fmt_list.contains(x, y) { return HitTarget::FmtList; }
+            if self.fmt_bold.contains(x, y) { return HitTarget::FmtBold; }
+            if self.fmt_italic.contains(x, y) { return HitTarget::FmtItalic; }
+            if self.fmt_strike.contains(x, y) { return HitTarget::FmtStrike; }
+            if self.fmt_link.contains(x, y) { return HitTarget::FmtLink; }
+            if self.fmt_table.contains(x, y) { return HitTarget::FmtTable; }
+            if self.fmt_clear.contains(x, y) { return HitTarget::FmtClear; }
+            return HitTarget::Menu;
+        }
+        HitTarget::Client
     }
 }
 pub fn release_press(pressed: Option<HitTarget>, released: HitTarget, capture_lost: bool) -> Option<HitTarget> {
@@ -218,6 +322,10 @@ mod tests {
         assert_eq!(step_tab_scroll(6, -1, 10, 4), 5);
         assert_eq!(step_tab_scroll(0, 10, 3, 5), 0);
     }
+    #[test] fn scroll_arrows_start_at_11_tabs() {
+        assert!(!ChromeLayout::new(1280, 10, 0).show_scroll_arrows);
+        assert!(ChromeLayout::new(1280, 11, 0).show_scroll_arrows);
+    }
     #[test] fn tab_close_index_rules() { assert_eq!(close_tab_indices(5, 3, 1), (4, 2)); assert_eq!(close_tab_indices(5, 2, 4), (4, 2)); assert_eq!(close_tab_indices(5, 2, 2), (4, 2)); assert_eq!(close_tab_indices(5, 4, 4), (4, 3)); assert_eq!(close_tab_indices(1, 0, 0), (1, 0)); }
     #[test] fn tab_scroll_clamps_after_deletion() { assert_eq!(clamp_tab_scroll(500, 3, 4, 78), 0); assert_eq!(clamp_tab_scroll(500, 12, 4, 78), 500); }
     #[test] fn caption_and_tab_close_hit_priority() { let l = ChromeLayout::new(1280, 16, 0); for (r, t) in [(l.minimize, HitTarget::Minimize), (l.maximize, HitTarget::Maximize), (l.close_window, HitTarget::CloseWindow)] { assert_eq!(l.hit(r.left, 0), t); assert_eq!(l.hit(r.right - 1, 1), t); } assert_eq!(l.hit(l.tabs[0].2.left, 10), HitTarget::TabClose(0)); }
@@ -228,6 +336,12 @@ mod tests {
         assert!(two.new_tab.left > one.new_tab.left);
         let many = ChromeLayout::new(1280, 20, 0);
         assert!(many.show_scroll_arrows);
+    }
+    #[test] fn formatting_wrap_and_strip() {
+        assert_eq!(wrap_markdown("hi", "**", "**"), "**hi**");
+        assert_eq!(wrap_markdown("**hi**", "**", "**"), "hi");
+        assert_eq!(strip_markdown_formatting("## **Title**\n- ~~item~~"), "Title\nitem");
+        assert!(make_markdown_table(2, 2).contains("| Col 1 | Col 2 |"));
     }
     #[test] fn press_release_requires_same_target() { assert_eq!(release_press(Some(HitTarget::Minimize), HitTarget::CloseWindow, false), None); assert_eq!(release_press(Some(HitTarget::Minimize), HitTarget::Minimize, false), Some(HitTarget::Minimize)); assert_eq!(release_press(Some(HitTarget::Minimize), HitTarget::Minimize, true), None); }
     #[test] fn close_menu_actions_are_distinct() { assert_eq!(resolve_file_action(1011), Some(FileAction::CloseTab)); assert_eq!(resolve_file_action(1012), Some(FileAction::CloseWindow)); assert_eq!(resolve_file_action(1013), Some(FileAction::Exit)); }
@@ -393,7 +507,7 @@ mod win32 {
     const TME_LEAVE: DWORD = 0x00000002;
     const IDC_ARROW: *const u16 = 32512usize as *const u16;
     const IDC_IBEAM: *const u16 = 32513usize as *const u16;
-    const VK_ESCAPE: i32 = 0x1B; const VK_F4: u32 = 0x73; const VK_F5: u32 = 0x74;
+    const VK_TAB: u32 = 0x09; const VK_ESCAPE: i32 = 0x1B; const VK_F4: u32 = 0x73; const VK_F5: u32 = 0x74;
     const VK_ADD: u32 = 0x6B; const VK_SUBTRACT: u32 = 0x6D;
     const VK_OEM_PLUS: u32 = 0xBB; const VK_OEM_MINUS: u32 = 0xBD;
     const VK_0: u32 = 0x30; const VK_NUMPAD0: u32 = 0x60;
@@ -407,7 +521,7 @@ mod win32 {
     const COLOR_EDIT_BG: DWORD = 0x00272727; const COLOR_TEXT: DWORD = 0x00CCCCCC;
     const TITLE_H: i32 = 38; const TOOL_H: i32 = 36; const STATUS_H: i32 = 28; const EDIT_ID: usize = 100;
     const TIMER_ANIM: usize = 1;
-    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE; // ~2.1B chars (well above 1M requirement)
+    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE; // ~2.1B chars
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum WinAnim {
@@ -460,6 +574,8 @@ mod win32 {
             MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
             MenuEntry { id: 1113, label: "Select all", shortcut: "Ctrl+A", checked: false, separator: false, submenu: false },
             MenuEntry { id: 1114, label: "Time/Date", shortcut: "F5", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
+            MenuEntry { id: 1310, label: "Clear formatting", shortcut: "", checked: false, separator: false, submenu: false },
         ]
     }
     unsafe fn view_menu_entries() -> Vec<MenuEntry> {
@@ -472,6 +588,29 @@ mod win32 {
             MenuEntry { id: 0, label: "", shortcut: "", checked: false, separator: true, submenu: false },
             MenuEntry { id: 1202, label: "Status bar", shortcut: "", checked: show_status, separator: false, submenu: false },
             MenuEntry { id: 1203, label: "Word wrap", shortcut: "", checked: word_wrap, separator: false, submenu: false },
+        ]
+    }
+    fn heading_menu_entries() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry { id: 1320, label: "Heading 1 (Title)", shortcut: "# ", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1321, label: "Heading 2", shortcut: "## ", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1322, label: "Heading 3", shortcut: "### ", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1323, label: "Heading 4", shortcut: "#### ", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1324, label: "Body (normal)", shortcut: "", checked: false, separator: false, submenu: false },
+        ]
+    }
+    fn list_menu_entries() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry { id: 1330, label: "Bulleted list", shortcut: "- ", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1331, label: "Numbered list", shortcut: "1. ", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1332, label: "Checklist", shortcut: "- [ ] ", checked: false, separator: false, submenu: false },
+        ]
+    }
+    fn table_menu_entries() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry { id: 1340, label: "Insert 2 × 2 table", shortcut: "", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1341, label: "Insert 3 × 3 table", shortcut: "", checked: false, separator: false, submenu: false },
+            MenuEntry { id: 1342, label: "Insert 4 × 4 table", shortcut: "", checked: false, separator: false, submenu: false },
         ]
     }
 
@@ -493,6 +632,19 @@ mod win32 {
             let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let t = wide(s);
             DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x00000020 | 0x00000004 | 0x00008000);
+            SelectObject(dc, old);
+            DeleteObject(font);
+        }
+    }
+    fn draw_text_italic(dc: HDC, s: &str, x: i32, y: i32, w: i32, h: i32, color: DWORD, size: i32) {
+        unsafe {
+            SetTextColor(dc, color);
+            let face = wide("Segoe UI");
+            let font = CreateFontW(-size, 0, 0, 0, 400, 1, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            let old = SelectObject(dc, font);
+            let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+            let t = wide(s);
+            DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x00000001 | 0x00000020 | 0x00000004);
             SelectObject(dc, old);
             DeleteObject(font);
         }
@@ -546,9 +698,7 @@ mod win32 {
     }
     unsafe fn close_menu_popup() {
         if let Some(m) = MENU_POPUP.take() {
-            if !m.hwnd.is_null() {
-                DestroyWindow(m.hwnd);
-            }
+            if !m.hwnd.is_null() { DestroyWindow(m.hwnd); }
         }
     }
     unsafe extern "system" fn menu_wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -595,10 +745,7 @@ mod win32 {
                 let mut changed = false;
                 if let Some(m) = MENU_POPUP.as_mut() {
                     let next = menu_hit_index(m, y);
-                    if m.hover != next {
-                        m.hover = next;
-                        changed = true;
-                    }
+                    if m.hover != next { m.hover = next; changed = true; }
                 }
                 if changed { InvalidateRect(hwnd, null(), 0); }
                 0
@@ -626,10 +773,7 @@ mod win32 {
                 }
                 0
             }
-            WM_KILLFOCUS => {
-                close_menu_popup();
-                0
-            }
+            WM_KILLFOCUS => { close_menu_popup(); 0 }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -674,6 +818,69 @@ mod win32 {
         SetFocus(hwnd);
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
+    }
+
+    // Selection helpers for Markdown formatting actions
+    unsafe fn get_selection_text(editor: HWND) -> (usize, usize, String) {
+        if editor.is_null() { return (0, 0, String::new()); }
+        let mut s: usize = 0; let mut e: usize = 0;
+        SendMessageW(editor, EM_GETSEL, &mut s as *mut usize as usize, &mut e as *mut usize as isize);
+        if s >= e { return (s, e, String::new()); }
+        let len = GetWindowTextLengthW(editor).max(0) as usize;
+        let mut buf = vec![0u16; len + 1];
+        GetWindowTextW(editor, buf.as_mut_ptr(), (len + 1) as i32);
+        let start = s.min(len);
+        let end = e.min(len);
+        (start, end, String::from_utf16_lossy(&buf[start..end]))
+    }
+    unsafe fn replace_selection_with(editor: HWND, text: &str) {
+        if editor.is_null() { return; }
+        let w = wide(text);
+        SendMessageW(editor, EM_REPLACESEL, 1, w.as_ptr() as isize);
+        SetFocus(editor);
+    }
+    unsafe fn apply_wrap_format(editor: HWND, prefix: &str, suffix: &str, placeholder: &str) {
+        let (s, e, sel) = get_selection_text(editor);
+        let next = if s == e {
+            format!("{prefix}{placeholder}{suffix}")
+        } else {
+            wrap_markdown(&sel, prefix, suffix)
+        };
+        replace_selection_with(editor, &next);
+    }
+    unsafe fn apply_line_prefix(editor: HWND, prefix: &str) {
+        let (s, _e, sel) = get_selection_text(editor);
+        if !sel.is_empty() {
+            let formatted = sel.split('\n').map(|l| format!("{prefix}{l}")).collect::<Vec<_>>().join("\n");
+            replace_selection_with(editor, &formatted);
+        } else {
+            let line_idx = SendMessageW(editor, EM_LINEFROMCHAR, s, 0).max(0);
+            let line_start = SendMessageW(editor, EM_LINEINDEX, line_idx as usize, 0).max(0) as usize;
+            SendMessageW(editor, EM_SETSEL, line_start, line_start as isize);
+            replace_selection_with(editor, prefix);
+        }
+    }
+    unsafe fn apply_clear_formatting(editor: HWND) {
+        let (s, e, sel) = get_selection_text(editor);
+        if s == e { return; }
+        let cleaned = strip_markdown_formatting(&sel);
+        replace_selection_with(editor, &cleaned);
+    }
+    unsafe fn handle_auto_list_tab(editor: HWND) -> bool {
+        let (s, e, _) = get_selection_text(editor);
+        if s != e { return false; }
+        let line_idx = SendMessageW(editor, EM_LINEFROMCHAR, s, 0).max(0) as usize;
+        let mut buf = [0u16; 16];
+        buf[0] = 14;
+        let copied = SendMessageW(editor, EM_GETLINE, line_idx, buf.as_mut_ptr() as isize).max(0) as usize;
+        let line_str = String::from_utf16_lossy(&buf[..copied.min(14)]);
+        if line_str.trim() == "-" {
+            let line_start = SendMessageW(editor, EM_LINEINDEX, line_idx, 0).max(0) as usize;
+            SendMessageW(editor, EM_SETSEL, line_start, (line_start + copied) as isize);
+            replace_selection_with(editor, "- ");
+            return true;
+        }
+        false
     }
 
     #[derive(Clone)]
@@ -777,11 +984,26 @@ mod win32 {
         GetClientRect(hwnd, &mut r);
         if let Some(a) = APP.as_mut() {
             let layout = ChromeLayout::new(r.right, a.tabs.len(), a.scroll);
+            if !layout.show_scroll_arrows { return; }
             let next = step_tab_scroll(a.scroll, dir, a.tabs.len(), layout.visible_count);
             if next != a.scroll {
                 a.scroll = next;
                 invalidate_chrome(hwnd);
             }
+        }
+    }
+    unsafe fn handle_tab_wheel(hwnd: HWND, msg: UINT, delta: i32) {
+        let (n, rem) = {
+            let a = APP.as_mut().unwrap();
+            // Lower threshold (60) for responsive two-finger touchpad swiping
+            let base = if a.tab_wheel_remainder.signum() != 0 && delta.signum() != 0 && a.tab_wheel_remainder.signum() != delta.signum() { 0 } else { a.tab_wheel_remainder };
+            let total = base.saturating_add(delta);
+            (total / 60, total % 60)
+        };
+        if let Some(a) = APP.as_mut() { a.tab_wheel_remainder = rem; }
+        if n != 0 {
+            let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
+            scroll_tabs_by(hwnd, dir);
         }
     }
 
@@ -869,8 +1091,7 @@ mod win32 {
         let mut st = SYSTEMTIME { wYear: 0, wMonth: 0, wDayOfWeek: 0, wDay: 0, wHour: 0, wMinute: 0, wSecond: 0, wMilliseconds: 0 };
         GetLocalTime(&mut st);
         let stamp = format!("{:02}:{:02} {:04}-{:02}-{:02}", st.wHour, st.wMinute, st.wYear, st.wMonth, st.wDay);
-        let w = wide(&stamp);
-        SendMessageW(editor, EM_REPLACESEL, 1, w.as_ptr() as isize);
+        replace_selection_with(editor, &stamp);
     }
 
     unsafe fn snapshot_active() {
@@ -927,6 +1148,12 @@ mod win32 {
             a.tabs.len() - 1
         };
         show_tab(hwnd, index);
+    }
+    unsafe fn cycle_tab(hwnd: HWND, forward: bool) {
+        let (len, active) = APP.as_ref().map(|a| (a.tabs.len(), a.active)).unwrap_or((1, 0));
+        if len <= 1 { return; }
+        let next = if forward { (active + 1) % len } else { (active + len - 1) % len };
+        activate_tab(hwnd, next);
     }
     unsafe fn request_exit(hwnd: HWND) { SendMessageW(hwnd, WM_CLOSE, 0, 0); }
 
@@ -1066,9 +1293,47 @@ mod win32 {
         line(dc, chrome.close_window.left + 18, 13, chrome.close_window.left + 28, 23, rgb(220, 220, 220), 1);
         line(dc, chrome.close_window.left + 28, 13, chrome.close_window.left + 18, 23, rgb(220, 220, 220), 1);
 
+        // Left menu items
         draw_text(dc, "File", 12, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "Edit", 56, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "View", 100, TITLE_H + 8, 42, 20, rgb(238, 238, 238), 13, false);
+
+        // Centered formatting toolbar (H1, List, B, I, S, Link, Table, Clear)
+        let ic = rgb(228, 228, 228);
+        let fh = chrome.fmt_heading;
+        draw_text(dc, "H1", fh.left + 8, TITLE_H + 8, 24, 20, ic, 13, false);
+        line(dc, fh.left + 32, TITLE_H + 16, fh.left + 36, TITLE_H + 20, rgb(185, 185, 185), 1);
+        line(dc, fh.left + 36, TITLE_H + 20, fh.left + 40, TITLE_H + 16, rgb(185, 185, 185), 1);
+
+        let fl = chrome.fmt_list;
+        for dy in [12, 18, 24] {
+            line(dc, fl.left + 6, TITLE_H + dy, fl.left + 8, TITLE_H + dy, ic, 2);
+            line(dc, fl.left + 12, TITLE_H + dy, fl.left + 26, TITLE_H + dy, ic, 1);
+        }
+        line(dc, fl.left + 32, TITLE_H + 16, fl.left + 36, TITLE_H + 20, rgb(185, 185, 185), 1);
+        line(dc, fl.left + 36, TITLE_H + 20, fl.left + 40, TITLE_H + 16, rgb(185, 185, 185), 1);
+
+        draw_text(dc, "B", chrome.fmt_bold.left + 9, TITLE_H + 6, 16, 22, rgb(245, 245, 245), 15, true);
+        draw_text_italic(dc, "I", chrome.fmt_italic.left + 6, TITLE_H + 6, 18, 22, rgb(240, 240, 240), 15);
+        draw_text(dc, "S", chrome.fmt_strike.left + 10, TITLE_H + 6, 16, 22, rgb(240, 240, 240), 15, false);
+        line(dc, chrome.fmt_strike.left + 7, TITLE_H + 18, chrome.fmt_strike.left + 23, TITLE_H + 18, ic, 1);
+
+        let fk = chrome.fmt_link;
+        box_rect(dc, fk.left + 6, TITLE_H + 13, 11, 8, ic);
+        box_rect(dc, fk.left + 14, TITLE_H + 16, 11, 8, ic);
+
+        let ft = chrome.fmt_table;
+        for n in 0..4 {
+            line(dc, ft.left + 8 + n * 5, TITLE_H + 11, ft.left + 8 + n * 5, TITLE_H + 26, ic, 1);
+            line(dc, ft.left + 8, TITLE_H + 11 + n * 5, ft.left + 23, TITLE_H + 11 + n * 5, ic, 1);
+        }
+        line(dc, ft.left + 28, TITLE_H + 16, ft.left + 32, TITLE_H + 20, rgb(185, 185, 185), 1);
+        line(dc, ft.left + 32, TITLE_H + 20, ft.left + 36, TITLE_H + 16, rgb(185, 185, 185), 1);
+
+        let fc = chrome.fmt_clear;
+        draw_text(dc, "A", fc.left + 6, TITLE_H + 8, 12, 18, ic, 13, false);
+        draw_text(dc, "b", fc.left + 17, TITLE_H + 11, 12, 16, ic, 11, false);
+        line(dc, fc.left + 5, TITLE_H + 26, fc.left + 27, TITLE_H + 8, ic, 1);
 
         if let Some(a) = APP.as_ref() {
             if a.show_status {
@@ -1265,7 +1530,6 @@ mod win32 {
                 layout(hwnd);
                 SetFocus(editor);
                 InvalidateRect(hwnd, null(), 0);
-                // macOS-style fast zoom-in appear animation
                 let target = APP.as_ref().map(|a| a.restore_rect).unwrap_or(RECT { left: 100, top: 100, right: 1380, bottom: 860 });
                 let start = scaled_center_rect(target, 0.88);
                 SetWindowPos(hwnd, null_mut(), start.left, start.top, start.right - start.left, start.bottom - start.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1275,7 +1539,6 @@ mod win32 {
             }
             WM_TIMER => {
                 if wp == TIMER_ANIM {
-                    // 1. Tab close shrink animation
                     let mut finished_tab: Option<usize> = None;
                     if let Some(a) = APP.as_mut() {
                         if let Some((idx, w)) = a.closing_tab_anim {
@@ -1289,10 +1552,7 @@ mod win32 {
                             invalidate_chrome(hwnd);
                         }
                     }
-                    if let Some(idx) = finished_tab {
-                        finish_close_tab(hwnd, idx);
-                    }
-                    // 2. macOS-style fast zoom-in / zoom-out window animations
+                    if let Some(idx) = finished_tab { finish_close_tab(hwnd, idx); }
                     let mut do_destroy = false;
                     let mut do_minimize: Option<RECT> = None;
                     if let Some(a) = APP.as_mut() {
@@ -1306,11 +1566,7 @@ mod win32 {
                                 let alpha = (t * 255.0).clamp(0.0, 255.0) as u8;
                                 SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-                                if ns >= STEPS {
-                                    a.win_anim = WinAnim::None;
-                                } else {
-                                    a.win_anim = WinAnim::Appearing { step: ns, target };
-                                }
+                                if ns >= STEPS { a.win_anim = WinAnim::None; } else { a.win_anim = WinAnim::Appearing { step: ns, target }; }
                             }
                             WinAnim::Closing { step, start } => {
                                 let ns = step + 1;
@@ -1320,32 +1576,17 @@ mod win32 {
                                 let alpha = ((1.0 - t) * 255.0).clamp(0.0, 255.0) as u8;
                                 SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-                                if ns >= STEPS {
-                                    a.win_anim = WinAnim::None;
-                                    do_destroy = true;
-                                } else {
-                                    a.win_anim = WinAnim::Closing { step: ns, start };
-                                }
+                                if ns >= STEPS { a.win_anim = WinAnim::None; do_destroy = true; } else { a.win_anim = WinAnim::Closing { step: ns, start }; }
                             }
                             WinAnim::Minimizing { step, start } => {
                                 let ns = step + 1;
                                 let t = (ns as f32 / STEPS as f32).min(1.0);
-                                let end = RECT {
-                                    left: (start.left + start.right) / 2 - 80,
-                                    top: start.bottom - 20,
-                                    right: (start.left + start.right) / 2 + 80,
-                                    bottom: start.bottom,
-                                };
+                                let end = RECT { left: (start.left + start.right) / 2 - 80, top: start.bottom - 20, right: (start.left + start.right) / 2 + 80, bottom: start.bottom };
                                 let cur = lerp_rect(start, end, t);
                                 let alpha = ((1.0 - t) * 255.0).clamp(0.0, 255.0) as u8;
                                 SetWindowPos(hwnd, null_mut(), cur.left, cur.top, (cur.right - cur.left).max(1), (cur.bottom - cur.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-                                if ns >= STEPS {
-                                    a.win_anim = WinAnim::None;
-                                    do_minimize = Some(start);
-                                } else {
-                                    a.win_anim = WinAnim::Minimizing { step: ns, start };
-                                }
+                                if ns >= STEPS { a.win_anim = WinAnim::None; do_minimize = Some(start); } else { a.win_anim = WinAnim::Minimizing { step: ns, start }; }
                             }
                             WinAnim::MaximizeToggle { step, to_max, start, end } => {
                                 let ns = step + 1;
@@ -1367,9 +1608,7 @@ mod win32 {
                         SetWindowPos(hwnd, null_mut(), orig.left, orig.top, (orig.right - orig.left).max(1), (orig.bottom - orig.top).max(1), SWP_NOZORDER | SWP_NOACTIVATE);
                         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                     }
-                    if do_destroy {
-                        DestroyWindow(hwnd);
-                    }
+                    if do_destroy { DestroyWindow(hwnd); }
                     stop_anim_timer_if_idle(hwnd);
                 }
                 0
@@ -1406,16 +1645,8 @@ mod win32 {
                         set_zoom(hwnd, cur + n * 10);
                     }
                     0
-                } else if p.y < TITLE_H {
-                    let (n, rem) = {
-                        let a = APP.as_mut().unwrap();
-                        accumulate_wheel(a.tab_wheel_remainder, delta)
-                    };
-                    if let Some(a) = APP.as_mut() { a.tab_wheel_remainder = rem; }
-                    if n != 0 {
-                        let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
-                        scroll_tabs_by(hwnd, dir);
-                    }
+                } else if p.y < TITLE_H || (msg == WM_MOUSEHWHEEL && p.y < TITLE_H + TOOL_H) {
+                    handle_tab_wheel(hwnd, msg, delta);
                     0
                 } else if !ctrl && msg == WM_MOUSEWHEEL && !shift {
                     let (n, rem) = accumulate_wheel(APP.as_ref().unwrap().wheel_remainder, delta);
@@ -1455,6 +1686,22 @@ mod win32 {
                     1205 => { let z = APP.as_ref().map(|a| a.zoom).unwrap_or(100); set_zoom(hwnd, z + 10); }
                     1206 => { let z = APP.as_ref().map(|a| a.zoom).unwrap_or(100); set_zoom(hwnd, z - 10); }
                     1207 => { set_zoom(hwnd, 100); }
+                    1301 => apply_wrap_format(a_editor(), "**", "**", "bold text"),
+                    1302 => apply_wrap_format(a_editor(), "*", "*", "italic text"),
+                    1303 => apply_wrap_format(a_editor(), "~~", "~~", "strikethrough"),
+                    1304 => apply_wrap_format(a_editor(), "[", "](https://example.com)", "link text"),
+                    1310 => apply_clear_formatting(a_editor()),
+                    1320 => apply_line_prefix(a_editor(), "# "),
+                    1321 => apply_line_prefix(a_editor(), "## "),
+                    1322 => apply_line_prefix(a_editor(), "### "),
+                    1323 => apply_line_prefix(a_editor(), "#### "),
+                    1324 => apply_clear_formatting(a_editor()),
+                    1330 => apply_line_prefix(a_editor(), "- "),
+                    1331 => apply_line_prefix(a_editor(), "1. "),
+                    1332 => apply_line_prefix(a_editor(), "- [ ] "),
+                    1340 => replace_selection_with(a_editor(), &make_markdown_table(2, 2)),
+                    1341 => replace_selection_with(a_editor(), &make_markdown_table(3, 3)),
+                    1342 => replace_selection_with(a_editor(), &make_markdown_table(4, 4)),
                     _ => {
                         if let Some(a) = APP.as_mut() { a.status = "Coming in next stage".into(); }
                         invalidate_status(hwnd);
@@ -1502,6 +1749,12 @@ mod win32 {
                 let pressed = APP.as_mut().unwrap().pressed.take();
                 ReleaseCapture();
                 if let Some(action) = release_press(pressed, released, false) {
+                    let mut r = RECT::default();
+                    GetClientRect(hwnd, &mut r);
+                    let chrome = {
+                        let a = APP.as_ref().unwrap();
+                        ChromeLayout::new_with_anim(r.right, a.tabs.len(), a.scroll, a.closing_tab_anim)
+                    };
                     match action {
                         HitTarget::Minimize => {
                             let mut wr = RECT::default();
@@ -1532,6 +1785,14 @@ mod win32 {
                         HitTarget::ScrollRight => scroll_tabs_by(hwnd, 1),
                         HitTarget::TabClose(i) => begin_close_tab(hwnd, i),
                         HitTarget::Tab(i) => activate_tab(hwnd, i),
+                        HitTarget::FmtHeading => show_dark_menu(hwnd, chrome.fmt_heading.left, heading_menu_entries()),
+                        HitTarget::FmtList => show_dark_menu(hwnd, chrome.fmt_list.left, list_menu_entries()),
+                        HitTarget::FmtBold => apply_wrap_format(a_editor(), "**", "**", "bold text"),
+                        HitTarget::FmtItalic => apply_wrap_format(a_editor(), "*", "*", "italic text"),
+                        HitTarget::FmtStrike => apply_wrap_format(a_editor(), "~~", "~~", "strikethrough"),
+                        HitTarget::FmtLink => apply_wrap_format(a_editor(), "[", "](https://example.com)", "link text"),
+                        HitTarget::FmtTable => show_dark_menu(hwnd, chrome.fmt_table.left, table_menu_entries()),
+                        HitTarget::FmtClear => apply_clear_formatting(a_editor()),
                         HitTarget::Menu => {
                             if x < 48 {
                                 show_dark_menu(hwnd, 4, file_menu_entries());
@@ -1580,9 +1841,7 @@ mod win32 {
             }
             WM_CLOSE => {
                 close_menu_popup();
-                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing { .. })) {
-                    return 0;
-                }
+                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing { .. })) { return 0; }
                 snapshot_active();
                 let dirty_indices: Vec<usize> = APP.as_ref().map(|a| a.tabs.iter().enumerate().filter(|(_, d)| d.dirty).map(|(i, _)| i).collect()).unwrap_or_default();
                 for i in dirty_indices {
@@ -1633,17 +1892,26 @@ mod win32 {
         let shift = ((GetKeyState(0x10) as u16) & 0x8000) != 0;
         let repeat = (lp & 0x4000_0000) != 0;
         if key == VK_F5 && !repeat { insert_time_date(a_editor()); return true; }
-        if !ctrl || repeat { return false; }
+        if !ctrl { return false; }
         match key {
-            0x4E => { PostMessageW(hwnd, WM_COMMAND, 1001, 0); true }
-            0x4F => { PostMessageW(hwnd, WM_COMMAND, 1004, 0); true }
-            0x53 if shift => { PostMessageW(hwnd, WM_COMMAND, 1007, 0); true }
-            0x53 => { PostMessageW(hwnd, WM_COMMAND, 1006, 0); true }
-            0x57 if shift => { request_exit(hwnd); true }
-            0x57 => { PostMessageW(hwnd, WM_COMMAND, 1011, 0); true }
-            VK_OEM_PLUS | VK_ADD => { PostMessageW(hwnd, WM_COMMAND, 1205, 0); true }
-            VK_OEM_MINUS | VK_SUBTRACT => { PostMessageW(hwnd, WM_COMMAND, 1206, 0); true }
-            VK_0 | VK_NUMPAD0 => { PostMessageW(hwnd, WM_COMMAND, 1207, 0); true }
+            VK_TAB => { cycle_tab(hwnd, !shift); true }
+            0x41 => { SendMessageW(a_editor(), EM_SETSEL, 0, -1); true } // Ctrl+A
+            0x42 if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1301, 0); true } // Ctrl+B
+            0x43 => { SendMessageW(a_editor(), WM_COPY, 0, 0); true } // Ctrl+C
+            0x49 if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1302, 0); true } // Ctrl+I
+            0x4E if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1001, 0); true } // Ctrl+N
+            0x4F if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1004, 0); true } // Ctrl+O
+            0x53 if shift && !repeat => { PostMessageW(hwnd, WM_COMMAND, 1007, 0); true } // Ctrl+Shift+S
+            0x53 if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1006, 0); true } // Ctrl+S
+            0x56 => { SendMessageW(a_editor(), WM_PASTE, 0, 0); true } // Ctrl+V
+            0x57 if shift && !repeat => { request_exit(hwnd); true } // Ctrl+Shift+W
+            0x57 if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1011, 0); true } // Ctrl+W
+            0x58 if shift && !repeat => { PostMessageW(hwnd, WM_COMMAND, 1303, 0); true } // Ctrl+Shift+X
+            0x58 => { SendMessageW(a_editor(), WM_CUT, 0, 0); true } // Ctrl+X
+            0x5A => { SendMessageW(a_editor(), EM_UNDO, 0, 0); true } // Ctrl+Z
+            VK_OEM_PLUS | VK_ADD if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1205, 0); true }
+            VK_OEM_MINUS | VK_SUBTRACT if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1206, 0); true }
+            VK_0 | VK_NUMPAD0 if !repeat => { PostMessageW(hwnd, WM_COMMAND, 1207, 0); true }
             _ => false,
         }
     }
@@ -1688,16 +1956,8 @@ mod win32 {
                         set_zoom(parent, cur + n * 10);
                     }
                     0
-                } else if cursor.y < TITLE_H {
-                    let (n, rem) = {
-                        let a = APP.as_mut().unwrap();
-                        accumulate_wheel(a.tab_wheel_remainder, delta)
-                    };
-                    if let Some(a) = APP.as_mut() { a.tab_wheel_remainder = rem; }
-                    if n != 0 {
-                        let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
-                        scroll_tabs_by(parent, dir);
-                    }
+                } else if cursor.y < TITLE_H || (msg == WM_MOUSEHWHEEL && cursor.y < TITLE_H + TOOL_H) {
+                    handle_tab_wheel(parent, msg, delta);
                     0
                 } else {
                     let a = APP.as_mut().unwrap();
@@ -1778,6 +2038,7 @@ mod win32 {
                 if wp as u32 == VK_F4 { request_exit(parent); 0 } else { CallWindowProcW(old, hwnd, msg, wp, lp) }
             }
             WM_KEYDOWN => {
+                if wp as u32 == VK_TAB && handle_auto_list_tab(hwnd) { return 0; }
                 if handle_shortcut(parent, wp as u32, lp) { return 0; }
                 if let Some(a) = APP.as_mut() { a.cursor_armed = true; }
                 let result = CallWindowProcW(old, hwnd, msg, wp, lp);
