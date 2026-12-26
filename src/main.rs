@@ -261,7 +261,7 @@ mod win32 {
     type WNDPROC = Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>;
 
     #[repr(C)] #[derive(Clone, Copy, Default)] struct POINT { x: LONG, y: LONG }
-    #[repr(C)] #[derive(Clone, Copy, Default)] struct RECT { left: LONG, top: LONG, right: LONG, bottom: LONG }
+    #[repr(C)] #[derive(Clone, Copy, Default, PartialEq, Eq)] struct RECT { left: LONG, top: LONG, right: LONG, bottom: LONG }
     #[repr(C)] #[derive(Clone, Copy, Default)] struct MINMAXINFO { ptReserved: POINT, ptMaxSize: POINT, ptMaxPosition: POINT, ptMinTrackSize: POINT, ptMaxTrackSize: POINT }
     #[repr(C)] struct MONITORINFO { cbSize: DWORD, rcMonitor: RECT, rcWork: RECT, dwFlags: DWORD }
     #[repr(C)] struct SYSTEMTIME { wYear: WORD, wMonth: WORD, wDayOfWeek: WORD, wDay: WORD, wHour: WORD, wMinute: WORD, wSecond: WORD, wMilliseconds: WORD }
