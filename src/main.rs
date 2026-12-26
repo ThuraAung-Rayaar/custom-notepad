@@ -14,6 +14,10 @@ pub fn accumulate_wheel(remainder: i32, delta: i32) -> (i32, i32) {
     (total / 120, total % 120)
 }
 pub fn clamp_scroll(position: i32, max_scroll: i32) -> i32 { position.clamp(0, max_scroll.max(0)) }
+pub fn clamp_tab_index(scroll: i32, tab_count: usize, visible: usize) -> usize {
+    let max_scroll = tab_count.saturating_sub(visible.max(1)) as i32;
+    scroll.clamp(0, max_scroll) as usize
+}
 pub fn clamp_zoom(zoom: i32) -> i32 { zoom.clamp(50, 500) }
 pub fn close_tab_indices(len: usize, active: usize, closing: usize) -> (usize, usize) {
     if len <= 1 { return (1, 0); }
@@ -77,6 +81,7 @@ pub struct ChromeLayout {
     pub scroll_left: UiRect,
     pub scroll_right: UiRect,
     pub show_scroll_arrows: bool,
+    pub visible_count: usize,
     pub tabs: Vec<(usize, UiRect, UiRect)>,
 }
 impl ChromeLayout {
@@ -99,9 +104,10 @@ impl ChromeLayout {
             (avail / tab_count as i32).clamp(78, 180)
         };
         let visible = (avail / tab_w).max(1) as usize;
+        let safe_scroll = clamp_tab_index(scroll as i32, tab_count, visible);
         let mut x = start;
         let mut tabs = Vec::with_capacity(visible.min(tab_count));
-        for i in scroll..tab_count.min(scroll + visible) {
+        for i in safe_scroll..tab_count.min(safe_scroll + visible) {
             let w = match closing_anim {
                 Some((ci, anim_w)) if ci == i => anim_w.max(0),
                 _ => tab_w,
@@ -135,6 +141,7 @@ impl ChromeLayout {
             scroll_left,
             scroll_right,
             show_scroll_arrows: needs_scroll,
+            visible_count: visible,
             tabs,
         }
     }
@@ -200,6 +207,11 @@ mod tests {
     #[test] fn utf16_surrogates_and_bounds() { let s = "aé😊b"; assert_eq!((compute_logical_pos(s, 0).line, compute_logical_pos(s, 0).col), (1, 1)); assert_eq!(compute_logical_pos(s, 1).col, 2); assert_eq!(compute_logical_pos(s, 2).col, 3); assert_eq!(compute_logical_pos(s, 3).col, 3); assert_eq!(compute_logical_pos(s, 4).col, 4); assert_eq!(compute_logical_pos("hi", 99999).col, 3); }
     #[test] fn touchpad_wheel_accumulates_and_reverses() { let mut r = 0; for d in [20, 20, 20, 60] { let (n, next) = accumulate_wheel(r, d); r = next; if d == 60 { assert_eq!(n, 1); } else { assert_eq!(n, 0); } } let (_, r) = accumulate_wheel(35, -8); assert_eq!(r, -8); }
     #[test] fn scroll_clamps_after_resize() { assert_eq!(clamp_scroll(40, 0), 0); assert_eq!(clamp_scroll(-2, 8), 0); assert_eq!(clamp_scroll(40, 8), 8); }
+    #[test] fn tab_index_clamps_strictly_within_defined_tabs() {
+        assert_eq!(clamp_tab_index(-5, 20, 10), 0);
+        assert_eq!(clamp_tab_index(99, 20, 10), 10);
+        assert_eq!(clamp_tab_index(5, 8, 10), 0);
+    }
     #[test] fn tab_close_index_rules() { assert_eq!(close_tab_indices(5, 3, 1), (4, 2)); assert_eq!(close_tab_indices(5, 2, 4), (4, 2)); assert_eq!(close_tab_indices(5, 2, 2), (4, 2)); assert_eq!(close_tab_indices(5, 4, 4), (4, 3)); assert_eq!(close_tab_indices(1, 0, 0), (1, 0)); }
     #[test] fn tab_scroll_clamps_after_deletion() { assert_eq!(clamp_tab_scroll(500, 3, 4, 78), 0); assert_eq!(clamp_tab_scroll(500, 12, 4, 78), 500); }
     #[test] fn caption_and_tab_close_hit_priority() { let l = ChromeLayout::new(1280, 16, 0); for (r, t) in [(l.minimize, HitTarget::Minimize), (l.maximize, HitTarget::Maximize), (l.close_window, HitTarget::CloseWindow)] { assert_eq!(l.hit(r.left, 0), t); assert_eq!(l.hit(r.right - 1, 1), t); } assert_eq!(l.hit(l.tabs[0].2.left, 10), HitTarget::TabClose(0)); }
@@ -276,15 +288,14 @@ mod win32 {
         fn BeginPaint(hwnd: HWND, ps: *mut PAINTSTRUCT) -> HDC;
         fn EndPaint(hwnd: HWND, ps: *const PAINTSTRUCT) -> BOOL;
         fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+        fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> BOOL;
+        fn ClientToScreen(hwnd: HWND, pt: *mut POINT) -> BOOL;
         fn ScreenToClient(hwnd: HWND, pt: *mut POINT) -> BOOL;
         fn GetCursorPos(pt: *mut POINT) -> BOOL;
         fn SetForegroundWindow(hwnd: HWND) -> BOOL;
-        fn CreatePopupMenu() -> HMENU;
-        fn AppendMenuW(menu: HMENU, flags: UINT, id: usize, text: *const u16) -> BOOL;
-        fn TrackPopupMenu(menu: HMENU, flags: UINT, x: i32, y: i32, reserved: i32, hwnd: HWND, rect: *const RECT) -> UINT;
-        fn DestroyMenu(menu: HMENU) -> BOOL;
         fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: UINT) -> i32;
         fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
+        fn SetWindowPos(hwnd: HWND, after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: UINT) -> BOOL;
         fn SendMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
         fn SetFocus(hwnd: HWND) -> HWND;
         fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
@@ -329,6 +340,7 @@ mod win32 {
         fn MoveToEx(dc: HDC, x: i32, y: i32, old: *mut POINT) -> BOOL;
         fn LineTo(dc: HDC, x: i32, y: i32) -> BOOL;
         fn Rectangle(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL;
+        fn RoundRect(dc: HDC, l: i32, t: i32, r: i32, b: i32, ew: i32, eh: i32) -> BOOL;
         fn Ellipse(dc: HDC, l: i32, t: i32, r: i32, b: i32) -> BOOL;
         fn GetStockObject(index: i32) -> HGDIOBJ;
         fn DeleteObject(obj: HGDIOBJ) -> BOOL;
@@ -347,11 +359,13 @@ mod win32 {
     const WS_POPUP: DWORD = 0x80000000; const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF0000;
     const WS_THICKFRAME: DWORD = 0x00040000; const WS_MINIMIZEBOX: DWORD = 0x00020000;
     const WS_MAXIMIZEBOX: DWORD = 0x00010000; const WS_SYSMENU: DWORD = 0x00080000;
-    const WS_EX_LAYERED: DWORD = 0x00080000; const LWA_ALPHA: DWORD = 0x00000002;
+    const WS_EX_LAYERED: DWORD = 0x00080000; const WS_EX_TOPMOST: DWORD = 0x00000008;
+    const WS_EX_TOOLWINDOW: DWORD = 0x00000080; const LWA_ALPHA: DWORD = 0x00000002;
     const WS_CHILD: DWORD = 0x40000000; const WS_VISIBLE: DWORD = 0x10000000;
     const ES_MULTILINE: DWORD = 0x0004; const ES_AUTOVSCROLL: DWORD = 0x0040;
     const WM_NCCREATE: UINT = 0x0081; const WM_CREATE: UINT = 0x0001; const WM_SIZE: UINT = 0x0005;
-    const WM_ACTIVATE: UINT = 0x0006; const WM_CLOSE: UINT = 0x0010; const WM_DESTROY: UINT = 0x0002;
+    const WM_ACTIVATE: UINT = 0x0006; const WM_KILLFOCUS: UINT = 0x0008;
+    const WM_CLOSE: UINT = 0x0010; const WM_DESTROY: UINT = 0x0002;
     const WM_SYSCOMMAND: UINT = 0x0112; const WM_SYSKEYDOWN: UINT = 0x0104;
     const WM_PAINT: UINT = 0x000F; const WM_COMMAND: UINT = 0x0111; const WM_SETCURSOR: UINT = 0x0020;
     const WM_TIMER: UINT = 0x0113; const WM_MOUSELEAVE: UINT = 0x02A3;
@@ -370,6 +384,7 @@ mod win32 {
     const EM_SETMARGINS: UINT = 0x00D3; const EC_LEFTMARGIN: WPARAM = 1; const EC_RIGHTMARGIN: WPARAM = 2;
     const GWLP_WNDPROC: i32 = -4; const NULL_BRUSH: i32 = 5; const MONITOR_DEFAULTTONEAREST: DWORD = 2;
     const SW_SHOW: i32 = 5; const SW_MINIMIZE: i32 = 6; const SW_MAXIMIZE: i32 = 3; const SW_RESTORE: i32 = 9;
+    const SWP_NOZORDER: UINT = 0x0004; const SWP_NOACTIVATE: UINT = 0x0010;
     const SC_CLOSE: WPARAM = 0xF060;
     const TME_LEAVE: DWORD = 0x00000002;
     const IDC_ARROW: *const u16 = 32512usize as *const u16;
@@ -382,18 +397,43 @@ mod win32 {
     const HTLEFT: LRESULT = 10; const HTRIGHT: LRESULT = 11; const HTTOP: LRESULT = 12;
     const HTTOPLEFT: LRESULT = 13; const HTTOPRIGHT: LRESULT = 14; const HTBOTTOM: LRESULT = 15;
     const HTBOTTOMLEFT: LRESULT = 16; const HTBOTTOMRIGHT: LRESULT = 17;
-    const MF_STRING: UINT = 0; const MF_SEPARATOR: UINT = 0x0800; const MF_CHECKED: UINT = 0x0008;
-    const TPM_RETURNCMD: UINT = 0x0100; const TPM_LEFTALIGN: UINT = 0;
     const MB_YESNOCANCEL: UINT = 0x00000003; const MB_ICONQUESTION: UINT = 0x00000020;
     const IDYES: i32 = 6; const IDNO: i32 = 7;
     const OFN_FILEMUSTEXIST: DWORD = 0x1000; const OFN_PATHMUSTEXIST: DWORD = 0x0800; const OFN_OVERWRITEPROMPT: DWORD = 0x00000002;
     const COLOR_EDIT_BG: DWORD = 0x00272727; const COLOR_TEXT: DWORD = 0x00CCCCCC;
     const TITLE_H: i32 = 38; const TOOL_H: i32 = 36; const STATUS_H: i32 = 28; const EDIT_ID: usize = 100;
     const TIMER_ANIM: usize = 1;
-    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE; // ~2.1B chars (well above 1M requirement)
+    const MAX_TEXT_CHARS: usize = 0x7FFF_FFFE;
+    const MENU_ITEM_H: i32 = 34;
+    const MENU_SEP_H: i32 = 9;
+    const MENU_W: i32 = 248;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum WinAnim { None, Closing(u8), Minimizing(u8), MaximizeToggle(u8, bool) }
+    #[derive(Clone, Copy)]
+    enum WinAnim {
+        None,
+        Appearing { step: u8, target: RECT },
+        Closing { step: u8, origin: RECT },
+        Minimizing { step: u8, origin: RECT },
+        MaximizeToggle { step: u8, to_max: bool, start: RECT, end: RECT },
+    }
+
+    #[derive(Clone)]
+    struct DarkMenuItem {
+        label: &'static str,
+        shortcut: &'static str,
+        id: u32,
+        checked: bool,
+        separator_before: bool,
+    }
+
+    struct DarkMenuState {
+        hwnd: HWND,
+        parent: HWND,
+        items: Vec<DarkMenuItem>,
+        hover: Option<usize>,
+        tracking_leave: bool,
+    }
+    static mut MENU_STATE: Option<DarkMenuState> = None;
 
     fn wide(s: &str) -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() }
     fn error_log(message: &str) {
@@ -405,6 +445,9 @@ mod win32 {
     }
     fn rgb(r: u8, g: u8, b: u8) -> DWORD { (r as DWORD) | ((g as DWORD) << 8) | ((b as DWORD) << 16) }
     fn draw_text(dc: HDC, s: &str, x: i32, y: i32, w: i32, h: i32, color: DWORD, size: i32, bold: bool) {
+        draw_text_align(dc, s, x, y, w, h, color, size, bold, 0x00000020 | 0x00000004 | 0x00008000);
+    }
+    fn draw_text_align(dc: HDC, s: &str, x: i32, y: i32, w: i32, h: i32, color: DWORD, size: i32, bold: bool, flags: UINT) {
         unsafe {
             SetTextColor(dc, color);
             let face = wide("Segoe UI");
@@ -412,7 +455,7 @@ mod win32 {
             let old = SelectObject(dc, font);
             let mut r = RECT { left: x, top: y, right: x + w, bottom: y + h };
             let t = wide(s);
-            DrawTextW(dc, t.as_ptr(), -1, &mut r, 0x00000020 | 0x00000004 | 0x00008000);
+            DrawTextW(dc, t.as_ptr(), -1, &mut r, flags);
             SelectObject(dc, old);
             DeleteObject(font);
         }
@@ -438,6 +481,164 @@ mod win32 {
             DeleteObject(b);
             DeleteObject(p);
         }
+    }
+    fn ease_out(t: f32) -> f32 { let inv = 1.0 - t.clamp(0.0, 1.0); 1.0 - inv * inv * inv }
+    fn lerp_rect(a: RECT, b: RECT, t: f32) -> RECT {
+        let f = |x: i32, y: i32| x + ((y - x) as f32 * t).round() as i32;
+        RECT { left: f(a.left, b.left), top: f(a.top, b.top), right: f(a.right, b.right), bottom: f(a.bottom, b.bottom) }
+    }
+    fn scaled_center(r: RECT, scale: f32) -> RECT {
+        let cx = (r.left + r.right) / 2;
+        let cy = (r.top + r.bottom) / 2;
+        let hw = ((r.right - r.left) as f32 * scale * 0.5).round() as i32;
+        let hh = ((r.bottom - r.top) as f32 * scale * 0.5).round() as i32;
+        RECT { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh }
+    }
+
+    // ---- Custom Dark Win11-style Popup Menu ----
+    fn menu_height(items: &[DarkMenuItem]) -> i32 {
+        let mut h = 10; // top + bottom padding
+        for it in items {
+            if it.separator_before { h += MENU_SEP_H; }
+            h += MENU_ITEM_H;
+        }
+        h
+    }
+    fn menu_item_at(items: &[DarkMenuItem], y: i32) -> Option<usize> {
+        let mut cy = 5;
+        for (i, it) in items.iter().enumerate() {
+            if it.separator_before { cy += MENU_SEP_H; }
+            if y >= cy && y < cy + MENU_ITEM_H { return Some(i); }
+            cy += MENU_ITEM_H;
+        }
+        None
+    }
+    unsafe fn close_dark_menu() {
+        if let Some(st) = MENU_STATE.take() {
+            if !st.hwnd.is_null() { DestroyWindow(st.hwnd); }
+        }
+    }
+    unsafe extern "system" fn menu_wndproc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT { hdc: null_mut(), fErase: 0, rcPaint: RECT::default(), fRestore: 0, fIncUpdate: 0, rgbReserved: [0; 32] };
+                let dc = BeginPaint(hwnd, &mut ps);
+                let mut r = RECT::default();
+                GetClientRect(hwnd, &mut r);
+                SetBkMode(dc, 1);
+                fill(dc, 0, 0, r.right, r.bottom, rgb(44, 44, 44));
+                let border_pen = CreatePen(0, 1, rgb(64, 64, 64));
+                let old_pen = SelectObject(dc, border_pen);
+                let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                RoundRect(dc, 0, 0, r.right, r.bottom, 10, 10);
+                SelectObject(dc, old_brush);
+                SelectObject(dc, old_pen);
+                DeleteObject(border_pen);
+
+                if let Some(st) = MENU_STATE.as_ref() {
+                    let mut cy = 5;
+                    for (i, it) in st.items.iter().enumerate() {
+                        if it.separator_before {
+                            line(dc, 12, cy + 4, r.right - 12, cy + 4, rgb(66, 66, 66), 1);
+                            cy += MENU_SEP_H;
+                        }
+                        if st.hover == Some(i) {
+                            let hb = CreateSolidBrush(rgb(58, 58, 58));
+                            let hp = CreatePen(0, 1, rgb(58, 58, 58));
+                            let ob = SelectObject(dc, hb);
+                            let op = SelectObject(dc, hp);
+                            RoundRect(dc, 6, cy + 2, r.right - 6, cy + MENU_ITEM_H - 2, 6, 6);
+                            SelectObject(dc, ob);
+                            SelectObject(dc, op);
+                            DeleteObject(hb);
+                            DeleteObject(hp);
+                        }
+                        if it.checked {
+                            line(dc, 14, cy + 17, 17, cy + 20, rgb(235, 235, 235), 2);
+                            line(dc, 17, cy + 20, 23, cy + 13, rgb(235, 235, 235), 2);
+                        }
+                        draw_text(dc, it.label, 28, cy + 7, 148, 20, rgb(238, 238, 238), 13, false);
+                        if !it.shortcut.is_empty() {
+                            draw_text_align(dc, it.shortcut, r.right - 110, cy + 7, 94, 20, rgb(172, 172, 172), 12, false, 0x00000002 | 0x00000020 | 0x00000004);
+                        }
+                        cy += MENU_ITEM_H;
+                    }
+                }
+                EndPaint(hwnd, &mut ps);
+                0
+            }
+            WM_MOUSEMOVE => {
+                let y = ((lp >> 16) as u16 as i16) as i32;
+                let mut changed = false;
+                if let Some(st) = MENU_STATE.as_mut() {
+                    if !st.tracking_leave {
+                        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                        TrackMouseEvent(&mut tme);
+                        st.tracking_leave = true;
+                    }
+                    let next = menu_item_at(&st.items, y);
+                    if next != st.hover {
+                        st.hover = next;
+                        changed = true;
+                    }
+                }
+                if changed { InvalidateRect(hwnd, null(), 0); }
+                0
+            }
+            WM_MOUSELEAVE => {
+                if let Some(st) = MENU_STATE.as_mut() {
+                    st.tracking_leave = false;
+                    if st.hover.take().is_some() {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                let y = ((lp >> 16) as u16 as i16) as i32;
+                let picked = MENU_STATE.as_ref().and_then(|st| menu_item_at(&st.items, y).map(|i| (st.parent, st.items[i].id)));
+                close_dark_menu();
+                if let Some((parent, id)) = picked {
+                    PostMessageW(parent, WM_COMMAND, id as usize, 0);
+                }
+                0
+            }
+            WM_KEYDOWN => {
+                if wp as i32 == VK_ESCAPE {
+                    close_dark_menu();
+                }
+                0
+            }
+            WM_KILLFOCUS => {
+                close_dark_menu();
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+    unsafe fn show_dark_menu(parent: HWND, anchor_x: i32, anchor_y: i32, items: Vec<DarkMenuItem>) {
+        close_dark_menu();
+        let mut pt = POINT { x: anchor_x, y: anchor_y };
+        ClientToScreen(parent, &mut pt);
+        let h = menu_height(&items);
+        let inst = GetModuleHandleW(null());
+        let cls = wide("CustomNotepadDarkMenu");
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            cls.as_ptr(),
+            wide("").as_ptr(),
+            WS_POPUP,
+            pt.x, pt.y, MENU_W, h,
+            parent, null_mut(), inst, null_mut(),
+        );
+        if hwnd.is_null() { return; }
+        let rounded: i32 = 2;
+        DwmSetWindowAttribute(hwnd, 33, &rounded as *const _ as *const c_void, size_of::<i32>() as u32);
+        SetLayeredWindowAttributes(hwnd, 0, 248, LWA_ALPHA);
+        MENU_STATE = Some(DarkMenuState { hwnd, parent, items, hover: None, tracking_leave: false });
+        ShowWindow(hwnd, SW_SHOW);
+        SetFocus(hwnd);
+        UpdateWindow(hwnd);
     }
 
     #[derive(Clone)]
@@ -482,13 +683,12 @@ mod win32 {
         loading: bool,
         pressed: Option<HitTarget>,
         middle_pressed_tab: Option<usize>,
-        // Cursor state: arrow outside or re-entering until user clicks/types
         cursor_armed: bool,
         tracking_leave: bool,
-        // Lightweight animations
         win_anim: WinAnim,
         closing_tab_anim: Option<(usize, i32)>,
         anim_timer_active: bool,
+        saved_normal_rect: RECT,
     }
     static mut APP: Option<App> = None;
 
@@ -502,7 +702,7 @@ mod win32 {
     }
     unsafe fn stop_anim_timer_if_idle(hwnd: HWND) {
         if let Some(a) = APP.as_mut() {
-            if a.anim_timer_active && a.win_anim == WinAnim::None && a.closing_tab_anim.is_none() {
+            if a.anim_timer_active && matches!(a.win_anim, WinAnim::None) && a.closing_tab_anim.is_none() {
                 KillTimer(hwnd, TIMER_ANIM);
                 a.anim_timer_active = false;
             }
@@ -521,6 +721,23 @@ mod win32 {
         InvalidateRect(hwnd, &bot, 0);
     }
 
+    unsafe fn scroll_tabs_by(hwnd: HWND, step: i32) {
+        let mut r = RECT::default();
+        GetClientRect(hwnd, &mut r);
+        if let Some(a) = APP.as_mut() {
+            let chrome = ChromeLayout::new(r.right, a.tabs.len(), a.scroll);
+            if !chrome.show_scroll_arrows {
+                a.scroll = 0;
+                return;
+            }
+            let clamped = clamp_tab_index(a.scroll as i32 + step, a.tabs.len(), chrome.visible_count);
+            if clamped != a.scroll {
+                a.scroll = clamped;
+                invalidate_chrome(hwnd);
+            }
+        }
+    }
+
     unsafe fn read_editor_text(editor: HWND) -> String {
         if editor.is_null() { return String::new(); }
         let len = GetWindowTextLengthW(editor).max(0);
@@ -528,14 +745,13 @@ mod win32 {
         GetWindowTextW(editor, b.as_mut_ptr(), len + 1);
         String::from_utf16_lossy(&b[..len as usize])
     }
-    // O(1) first-non-empty-line title read using EM_GETLINE (avoids copying 1M+ chars!)
     unsafe fn read_first_title_from_editor(editor: HWND) -> String {
         if editor.is_null() { return "Untitled".into(); }
         let lines = SendMessageW(editor, EM_GETLINECOUNT, 0, 0).max(1) as usize;
         let check = lines.min(16);
         let mut buf = [0u16; 66];
         for i in 0..check {
-            buf[0] = 64; // max chars for EM_GETLINE
+            buf[0] = 64;
             let copied = SendMessageW(editor, EM_GETLINE, i, buf.as_mut_ptr() as isize).max(0) as usize;
             if copied > 0 {
                 let s = String::from_utf16_lossy(&buf[..copied.min(64)]);
@@ -547,7 +763,6 @@ mod win32 {
         }
         "Untitled".into()
     }
-    // Sync full editor buffer to active doc only when strictly needed (tab switch, save, close)
     unsafe fn flush_active_text() {
         if let Some(a) = APP.as_mut() {
             if a.editor.is_null() || a.tabs.is_empty() { return; }
@@ -560,7 +775,6 @@ mod win32 {
             }
         }
     }
-    // Fast O(1) update on keystroke: zero full-buffer copy!
     fn mark_active_dirty_fast(hwnd: HWND) {
         unsafe {
             if let Some(a) = APP.as_mut() {
@@ -628,7 +842,7 @@ mod win32 {
         GetClientRect(hwnd, &mut r);
         if let Some(a) = APP.as_mut() {
             let chrome = ChromeLayout::new(r.right, a.tabs.len(), 0);
-            let visible = chrome.tabs.len().max(1);
+            let visible = chrome.visible_count.max(1);
             if a.tabs.len() <= visible {
                 a.scroll = 0;
             } else if a.active < a.scroll {
@@ -636,7 +850,7 @@ mod win32 {
             } else if a.active >= a.scroll + visible {
                 a.scroll = a.active - visible + 1;
             } else {
-                a.scroll = a.scroll.min(a.tabs.len() - visible);
+                a.scroll = clamp_tab_index(a.scroll as i32, a.tabs.len(), visible);
             }
         }
     }
@@ -657,10 +871,7 @@ mod win32 {
         SetFocus(editor);
         InvalidateRect(hwnd, null(), 0);
     }
-    unsafe fn activate_tab(hwnd: HWND, index: usize) {
-        snapshot_active();
-        show_tab(hwnd, index);
-    }
+    unsafe fn activate_tab(hwnd: HWND, index: usize) { snapshot_active(); show_tab(hwnd, index); }
     unsafe fn create_tab(hwnd: HWND) {
         snapshot_active();
         let index = {
@@ -687,19 +898,14 @@ mod win32 {
                 return;
             }
         }
-        if len == 1 {
-            finish_close_tab(hwnd, index);
-            return;
-        }
+        if len == 1 { finish_close_tab(hwnd, index); return; }
         let mut r = RECT::default();
         GetClientRect(hwnd, &mut r);
         let initial_w = APP.as_ref()
             .and_then(|a| ChromeLayout::new(r.right, a.tabs.len(), a.scroll).tabs.into_iter().find(|(i, _, _)| *i == index))
             .map(|(_, rect, _)| rect.right - rect.left)
             .unwrap_or(78);
-        if let Some(a) = APP.as_mut() {
-            a.closing_tab_anim = Some((index, initial_w));
-        }
+        if let Some(a) = APP.as_mut() { a.closing_tab_anim = Some((index, initial_w)); }
         start_anim_timer(hwnd);
     }
 
@@ -770,9 +976,7 @@ mod win32 {
                 if tw < 6 { continue; }
                 if let Some(d) = a.tabs.get(*i) {
                     let is_active = *i == a.active;
-                    if is_active {
-                        fill(dc, tab_rect.left, 4, tw, TITLE_H - 4, rgb(39, 39, 39));
-                    }
+                    if is_active { fill(dc, tab_rect.left, 4, tw, TITLE_H - 4, rgb(39, 39, 39)); }
                     if tw >= 44 {
                         let fg = if is_active { rgb(245, 245, 245) } else { rgb(165, 165, 165) };
                         draw_text(dc, &d.title, tab_rect.left + 10, 9, (tw - 36).max(8), 20, fg, 12, false);
@@ -791,18 +995,20 @@ mod win32 {
             }
         }
 
-        // Dynamic tab scroll arrows (only when tabs overflow) & dynamic + button
         if chrome.show_scroll_arrows {
-            line(dc, chrome.scroll_left.left + 12, 13, chrome.scroll_left.left + 7, 18, rgb(195, 195, 195), 1);
-            line(dc, chrome.scroll_left.left + 7, 18, chrome.scroll_left.left + 12, 23, rgb(195, 195, 195), 1);
-            line(dc, chrome.scroll_right.left + 9, 13, chrome.scroll_right.left + 14, 18, rgb(195, 195, 195), 1);
-            line(dc, chrome.scroll_right.left + 14, 18, chrome.scroll_right.left + 9, 23, rgb(195, 195, 195), 1);
+            let can_left = tab_scroll > 0;
+            let can_right = tab_scroll + chrome.visible_count < tab_count;
+            let lc = if can_left { rgb(220, 220, 220) } else { rgb(95, 95, 95) };
+            let rc = if can_right { rgb(220, 220, 220) } else { rgb(95, 95, 95) };
+            line(dc, chrome.scroll_left.left + 12, 13, chrome.scroll_left.left + 7, 18, lc, 1);
+            line(dc, chrome.scroll_left.left + 7, 18, chrome.scroll_left.left + 12, 23, lc, 1);
+            line(dc, chrome.scroll_right.left + 9, 13, chrome.scroll_right.left + 14, 18, rc, 1);
+            line(dc, chrome.scroll_right.left + 14, 18, chrome.scroll_right.left + 9, 23, rc, 1);
         }
         let px = chrome.new_tab.left;
         line(dc, px + 7, 18, px + 19, 18, rgb(220, 220, 220), 1);
         line(dc, px + 13, 12, px + 13, 24, rgb(220, 220, 220), 1);
 
-        // Native caption buttons (minimize, maximize/restore, close)
         line(dc, chrome.minimize.left + 17, 18, chrome.minimize.left + 29, 18, rgb(220, 220, 220), 1);
         if IsZoomed(hwnd) != 0 {
             box_rect(dc, chrome.maximize.left + 19, 10, 9, 9, rgb(220, 220, 220));
@@ -813,7 +1019,7 @@ mod win32 {
         line(dc, chrome.close_window.left + 18, 13, chrome.close_window.left + 28, 23, rgb(220, 220, 220), 1);
         line(dc, chrome.close_window.left + 28, 13, chrome.close_window.left + 18, 23, rgb(220, 220, 220), 1);
 
-        // Clean menu bar (no AI, account, Bing, or feedback icons)
+        // Clean menu bar (no AI, account, Bing, or feedback icons; formatting toolbar deferred)
         draw_text(dc, "File", 12, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "Edit", 56, TITLE_H + 8, 35, 20, rgb(238, 238, 238), 13, false);
         draw_text(dc, "View", 100, TITLE_H + 8, 42, 20, rgb(238, 238, 238), 13, false);
@@ -844,7 +1050,6 @@ mod win32 {
                 draw_text(dc, "Plain text", right - 372, y + 6, 66, 18, rgb(197, 197, 197), 12, false);
             }
 
-            // Custom dark scroll thumb inside editor bounds
             let top = TITLE_H + TOOL_H;
             let bottom = r.bottom - if a.show_status { STATUS_H } else { 0 };
             let total = SendMessageW(a.editor, EM_GETLINECOUNT, 0, 0).max(1) as i32;
@@ -862,11 +1067,9 @@ mod win32 {
         EndPaint(hwnd, &ps);
     }
 
-    // O(1) caret position via Win32 EM_LINEFROMCHAR + EM_LINEINDEX (zero full-text copying!)
     unsafe fn caret_fast(editor: HWND) -> (i32, i32) {
         if editor.is_null() { return (1, 1); }
-        let mut start: usize = 0;
-        let mut end: usize = 0;
+        let mut start: usize = 0; let mut end: usize = 0;
         SendMessageW(editor, EM_GETSEL, &mut start as *mut usize as usize, &mut end as *mut usize as isize);
         let line_idx = SendMessageW(editor, EM_LINEFROMCHAR, start, 0).max(0);
         let line_start = SendMessageW(editor, EM_LINEINDEX, line_idx as usize, 0).max(0) as usize;
@@ -874,61 +1077,38 @@ mod win32 {
         ((line_idx + 1) as i32, col as i32)
     }
 
-    fn create_file_menu() -> HMENU {
-        unsafe {
-            let m = CreatePopupMenu();
-            menu_item(m, "New tab\tCtrl+N", 1001, false);
-            menu_item(m, "Open\tCtrl+O", 1004, false);
-            menu_item(m, "Save\tCtrl+S", 1006, false);
-            menu_item(m, "Save as\tCtrl+Shift+S", 1007, false);
-            separator(m);
-            menu_item(m, "Close tab\tCtrl+W", 1011, false);
-            menu_item(m, "Close window\tCtrl+Shift+W", 1012, false);
-            menu_item(m, "Exit", 1013, false);
-            m
-        }
+    fn file_menu_items() -> Vec<DarkMenuItem> {
+        vec![
+            DarkMenuItem { label: "New tab", shortcut: "Ctrl+N", id: 1001, checked: false, separator_before: false },
+            DarkMenuItem { label: "Open", shortcut: "Ctrl+O", id: 1004, checked: false, separator_before: false },
+            DarkMenuItem { label: "Save", shortcut: "Ctrl+S", id: 1006, checked: false, separator_before: false },
+            DarkMenuItem { label: "Save as", shortcut: "Ctrl+Shift+S", id: 1007, checked: false, separator_before: false },
+            DarkMenuItem { label: "Close tab", shortcut: "Ctrl+W", id: 1011, checked: false, separator_before: true },
+            DarkMenuItem { label: "Close window", shortcut: "Ctrl+Shift+W", id: 1012, checked: false, separator_before: false },
+            DarkMenuItem { label: "Exit", shortcut: "", id: 1013, checked: false, separator_before: false },
+        ]
     }
-    fn create_edit_menu() -> HMENU {
-        unsafe {
-            let m = CreatePopupMenu();
-            menu_item(m, "Undo\tCtrl+Z", 1101, false);
-            menu_item(m, "Cut\tCtrl+X", 1102, false);
-            menu_item(m, "Copy\tCtrl+C", 1103, false);
-            menu_item(m, "Paste\tCtrl+V", 1104, false);
-            menu_item(m, "Delete\tDel", 1105, false);
-            separator(m);
-            menu_item(m, "Select all\tCtrl+A", 1113, false);
-            menu_item(m, "Time/Date\tF5", 1114, false);
-            m
-        }
+    fn edit_menu_items() -> Vec<DarkMenuItem> {
+        vec![
+            DarkMenuItem { label: "Undo", shortcut: "Ctrl+Z", id: 1101, checked: false, separator_before: false },
+            DarkMenuItem { label: "Cut", shortcut: "Ctrl+X", id: 1102, checked: false, separator_before: true },
+            DarkMenuItem { label: "Copy", shortcut: "Ctrl+C", id: 1103, checked: false, separator_before: false },
+            DarkMenuItem { label: "Paste", shortcut: "Ctrl+V", id: 1104, checked: false, separator_before: false },
+            DarkMenuItem { label: "Delete", shortcut: "Del", id: 1105, checked: false, separator_before: false },
+            DarkMenuItem { label: "Select all", shortcut: "Ctrl+A", id: 1113, checked: false, separator_before: true },
+            DarkMenuItem { label: "Time/Date", shortcut: "F5", id: 1114, checked: false, separator_before: false },
+        ]
     }
-    fn create_view_menu() -> HMENU {
-        unsafe {
-            let m = CreatePopupMenu();
-            let show_status = APP.as_ref().map(|a| a.show_status).unwrap_or(true);
-            let word_wrap = APP.as_ref().map(|a| a.word_wrap).unwrap_or(true);
-            menu_item(m, "Zoom in\tCtrl++", 1205, false);
-            menu_item(m, "Zoom out\tCtrl+-", 1206, false);
-            menu_item(m, "Restore default zoom\tCtrl+0", 1207, false);
-            separator(m);
-            menu_item(m, "Status bar", 1202, show_status);
-            menu_item(m, "Word wrap", 1203, word_wrap);
-            m
-        }
-    }
-    unsafe fn menu_item(m: HMENU, s: &str, id: usize, checked: bool) {
-        let t = wide(s);
-        let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
-        AppendMenuW(m, flags, id, t.as_ptr());
-    }
-    unsafe fn separator(m: HMENU) { AppendMenuW(m, MF_SEPARATOR, 0, null()); }
-    unsafe fn popup(hwnd: HWND, m: HMENU) {
-        let mut p = POINT::default();
-        GetCursorPos(&mut p);
-        SetForegroundWindow(hwnd);
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN, p.x, p.y, 0, hwnd, null());
-        DestroyMenu(m);
-        if id != 0 { PostMessageW(hwnd, WM_COMMAND, id as usize, 0); }
+    unsafe fn view_menu_items() -> Vec<DarkMenuItem> {
+        let show_status = APP.as_ref().map(|a| a.show_status).unwrap_or(true);
+        let word_wrap = APP.as_ref().map(|a| a.word_wrap).unwrap_or(true);
+        vec![
+            DarkMenuItem { label: "Zoom in", shortcut: "Ctrl++", id: 1205, checked: false, separator_before: false },
+            DarkMenuItem { label: "Zoom out", shortcut: "Ctrl+-", id: 1206, checked: false, separator_before: false },
+            DarkMenuItem { label: "Restore default zoom", shortcut: "Ctrl+0", id: 1207, checked: false, separator_before: false },
+            DarkMenuItem { label: "Status bar", shortcut: "", id: 1202, checked: show_status, separator_before: true },
+            DarkMenuItem { label: "Word wrap", shortcut: "", id: 1203, checked: word_wrap, separator_before: false },
+        ]
     }
 
     unsafe fn choose_file(hwnd: HWND, save: bool) -> Option<PathBuf> {
@@ -945,9 +1125,7 @@ mod win32 {
         ofn.nMaxFileTitle = title.len() as u32;
         ofn.Flags = OFN_PATHMUSTEXIST | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST };
         let ok = if save { GetSaveFileNameW(&mut ofn) } else { GetOpenFileNameW(&mut ofn) };
-        if ok == 0 {
-            None
-        } else {
+        if ok == 0 { None } else {
             let n = path.iter().position(|x| *x == 0).unwrap_or(path.len());
             Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..n])))
         }
@@ -955,9 +1133,7 @@ mod win32 {
 
     unsafe fn save_index(hwnd: HWND, index: usize, save_as: bool) -> bool {
         if let Some(a) = APP.as_ref() {
-            if a.active == index && a.tabs[index].text_stale {
-                flush_active_text();
-            }
+            if a.active == index && a.tabs[index].text_stale { flush_active_text(); }
         }
         let existing = APP.as_ref().and_then(|a| a.tabs.get(index)).and_then(|d| d.path.clone());
         let path = if save_as || existing.is_none() { choose_file(hwnd, true) } else { existing };
@@ -1039,15 +1215,14 @@ mod win32 {
                 DwmSetWindowAttribute(hwnd, 20, &dark as *const _ as *const c_void, size_of::<i32>() as u32);
                 let rounded: i32 = 2;
                 DwmSetWindowAttribute(hwnd, 33, &rounded as *const _ as *const c_void, size_of::<i32>() as u32);
-                let transitions_disabled: i32 = 0;
-                DwmSetWindowAttribute(hwnd, 3, &transitions_disabled as *const _ as *const c_void, size_of::<i32>() as u32);
-                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
                 layout(hwnd);
                 0
             }
             WM_ACTIVATE => {
                 if (wp & 0xFFFF) != 0 {
-                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                    let appearing = matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Appearing { .. }));
+                    if !appearing { SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA); }
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -1061,7 +1236,6 @@ mod win32 {
                     MessageBoxW(hwnd, m.as_ptr(), wide("Editor startup error").as_ptr(), 0x10);
                     return 0;
                 }
-                // Raise character limit well past 30,000 (supports 1M+ / up to ~2.1B chars)
                 SendMessageW(editor, EM_SETLIMITTEXT, MAX_TEXT_CHARS, 0);
                 ShowWindow(editor, SW_SHOW);
                 if let Some(a) = APP.as_mut() {
@@ -1073,7 +1247,14 @@ mod win32 {
                 if let Some(a) = APP.as_mut() { a.old_edit_proc = old; }
                 layout(hwnd);
                 SetFocus(editor);
-                InvalidateRect(hwnd, null(), 0);
+                // macOS-like fast zoom-in appear animation
+                let mut target = RECT::default();
+                GetWindowRect(hwnd, &mut target);
+                if let Some(a) = APP.as_mut() {
+                    a.saved_normal_rect = target;
+                    a.win_anim = WinAnim::Appearing { step: 0, target };
+                }
+                start_anim_timer(hwnd);
                 0
             }
             WM_TIMER => {
@@ -1092,65 +1273,97 @@ mod win32 {
                             invalidate_chrome(hwnd);
                         }
                     }
-                    if let Some(idx) = finished_tab {
-                        finish_close_tab(hwnd, idx);
-                    }
-                    // 2. Window fade animations (close / minimize / maximize-restore)
+                    if let Some(idx) = finished_tab { finish_close_tab(hwnd, idx); }
+
+                    // 2. macOS-style fast zoom-in/zoom-out + fade animations
                     let mut do_destroy = false;
                     let mut do_minimize = false;
+                    let mut restore_rect: Option<RECT> = None;
+                    let mut apply_max: Option<bool> = None;
                     if let Some(a) = APP.as_mut() {
                         match a.win_anim {
-                            WinAnim::Closing(alpha) => {
-                                let next = alpha.saturating_sub(42);
-                                SetLayeredWindowAttributes(hwnd, 0, next, LWA_ALPHA);
-                                if next == 0 {
+                            WinAnim::Appearing { step, target } => {
+                                let total = 8u8;
+                                let next = step + 1;
+                                let t = ease_out(next as f32 / total as f32);
+                                let scale = 0.90 + 0.10 * t;
+                                let cur = scaled_center(target, scale);
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                                SetLayeredWindowAttributes(hwnd, 0, (255.0 * t).round() as u8, LWA_ALPHA);
+                                if next >= total {
+                                    SetWindowPos(hwnd, null_mut(), target.left, target.top, target.right - target.left, target.bottom - target.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                                    a.win_anim = WinAnim::None;
+                                } else {
+                                    a.win_anim = WinAnim::Appearing { step: next, target };
+                                }
+                            }
+                            WinAnim::Closing { step, origin } => {
+                                let total = 7u8;
+                                let next = step + 1;
+                                let t = (next as f32 / total as f32).min(1.0);
+                                let scale = 1.0 - 0.12 * t;
+                                let cur = scaled_center(origin, scale);
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                                SetLayeredWindowAttributes(hwnd, 0, (255.0 * (1.0 - t)).round() as u8, LWA_ALPHA);
+                                if next >= total {
                                     a.win_anim = WinAnim::None;
                                     do_destroy = true;
                                 } else {
-                                    a.win_anim = WinAnim::Closing(next);
+                                    a.win_anim = WinAnim::Closing { step: next, origin };
                                 }
                             }
-                            WinAnim::Minimizing(alpha) => {
-                                let next = alpha.saturating_sub(51);
-                                SetLayeredWindowAttributes(hwnd, 0, next, LWA_ALPHA);
-                                if next <= 25 {
+                            WinAnim::Minimizing { step, origin } => {
+                                let total = 7u8;
+                                let next = step + 1;
+                                let t = (next as f32 / total as f32).min(1.0);
+                                let scale = 1.0 - 0.18 * t;
+                                let mut cur = scaled_center(origin, scale);
+                                let shift = (48.0 * t).round() as i32;
+                                cur.top += shift;
+                                cur.bottom += shift;
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                                SetLayeredWindowAttributes(hwnd, 0, (255.0 * (1.0 - t)).round() as u8, LWA_ALPHA);
+                                if next >= total {
                                     a.win_anim = WinAnim::None;
                                     do_minimize = true;
+                                    restore_rect = Some(origin);
                                 } else {
-                                    a.win_anim = WinAnim::Minimizing(next);
+                                    a.win_anim = WinAnim::Minimizing { step: next, origin };
                                 }
                             }
-                            WinAnim::MaximizeToggle(step, to_max) => {
-                                if step == 0 {
-                                    SetLayeredWindowAttributes(hwnd, 0, 175, LWA_ALPHA);
-                                    ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
-                                    a.win_anim = WinAnim::MaximizeToggle(1, to_max);
+                            WinAnim::MaximizeToggle { step, to_max, start, end } => {
+                                let total = 7u8;
+                                let next = step + 1;
+                                let t = ease_out(next as f32 / total as f32);
+                                let cur = lerp_rect(start, end, t);
+                                SetWindowPos(hwnd, null_mut(), cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                                if next >= total {
+                                    a.win_anim = WinAnim::None;
+                                    apply_max = Some(to_max);
                                 } else {
-                                    let alpha = (175 + step as u16 * 20).min(255) as u8;
-                                    SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
-                                    if alpha >= 255 {
-                                        a.win_anim = WinAnim::None;
-                                    } else {
-                                        a.win_anim = WinAnim::MaximizeToggle(step + 1, to_max);
-                                    }
+                                    a.win_anim = WinAnim::MaximizeToggle { step: next, to_max, start, end };
                                 }
                             }
                             WinAnim::None => {}
                         }
                     }
+                    if let Some(to_max) = apply_max {
+                        ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
+                    }
                     if do_minimize {
                         ShowWindow(hwnd, SW_MINIMIZE);
+                        if let Some(orig) = restore_rect {
+                            SetWindowPos(hwnd, null_mut(), orig.left, orig.top, orig.right - orig.left, orig.bottom - orig.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
                         SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
                     }
-                    if do_destroy {
-                        DestroyWindow(hwnd);
-                    }
+                    if do_destroy { DestroyWindow(hwnd); }
                     stop_anim_timer_if_idle(hwnd);
                 }
                 0
             }
             WM_SETCURSOR => {
-                // Instantly switch back to arrow whenever cursor is outside the text editor
                 let hit = (lp & 0xFFFF) as i16 as LRESULT;
                 if hit == HTCLIENT {
                     if let Some(a) = APP.as_mut() { a.cursor_armed = false; }
@@ -1187,9 +1400,8 @@ mod win32 {
                     let (n, rem) = accumulate_wheel(a.tab_wheel_remainder, delta);
                     a.tab_wheel_remainder = rem;
                     if n != 0 {
-                        let dir = if msg == WM_MOUSEHWHEEL { n } else { -n };
-                        a.scroll = if dir < 0 { a.scroll.saturating_sub((-dir) as usize) } else { a.scroll.saturating_add(dir as usize) };
-                        invalidate_chrome(hwnd);
+                        let step = if msg == WM_MOUSEHWHEEL { n } else { -n };
+                        scroll_tabs_by(hwnd, step);
                     }
                     0
                 } else if !ctrl && msg == WM_MOUSEWHEEL && !shift {
@@ -1253,6 +1465,7 @@ mod win32 {
                 0
             }
             WM_LBUTTONDOWN => {
+                close_dark_menu();
                 let x = (lp as u16 as i16) as i32;
                 let y = ((lp >> 16) as u16 as i16) as i32;
                 let target = chrome_hit(hwnd, x, y);
@@ -1275,30 +1488,45 @@ mod win32 {
                 if let Some(action) = release_press(pressed, released, false) {
                     match action {
                         HitTarget::Minimize => {
-                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Minimizing(255); }
+                            let mut origin = RECT::default();
+                            GetWindowRect(hwnd, &mut origin);
+                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Minimizing { step: 0, origin }; }
                             start_anim_timer(hwnd);
                         }
                         HitTarget::Maximize => {
                             let to_max = IsZoomed(hwnd) == 0;
-                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::MaximizeToggle(0, to_max); }
+                            let mut start = RECT::default();
+                            GetWindowRect(hwnd, &mut start);
+                            let end = if to_max {
+                                APP.as_mut().unwrap().saved_normal_rect = start;
+                                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, rcMonitor: RECT::default(), rcWork: RECT::default(), dwFlags: 0 };
+                                if !monitor.is_null() && GetMonitorInfoW(monitor, &mut mi) != 0 { mi.rcWork } else { start }
+                            } else {
+                                APP.as_ref().unwrap().saved_normal_rect
+                            };
+                            if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::MaximizeToggle { step: 0, to_max, start, end }; }
                             start_anim_timer(hwnd);
                         }
                         HitTarget::CloseWindow => request_exit(hwnd),
                         HitTarget::NewTab => create_tab(hwnd),
-                        HitTarget::ScrollLeft => { let a = APP.as_mut().unwrap(); a.scroll = a.scroll.saturating_sub(1); invalidate_chrome(hwnd); }
-                        HitTarget::ScrollRight => {
-                            let mut r = RECT::default();
-                            GetClientRect(hwnd, &mut r);
-                            let a = APP.as_mut().unwrap();
-                            let visible = ChromeLayout::new(r.right, a.tabs.len(), 0).tabs.len().max(1);
-                            if a.scroll + visible < a.tabs.len() { a.scroll += 1; }
-                            invalidate_chrome(hwnd);
-                        }
+                        HitTarget::ScrollLeft => scroll_tabs_by(hwnd, -1),
+                        HitTarget::ScrollRight => scroll_tabs_by(hwnd, 1),
                         HitTarget::TabClose(i) => begin_close_tab(hwnd, i),
                         HitTarget::Tab(i) => activate_tab(hwnd, i),
                         HitTarget::Menu => {
-                            let menu = if x < 48 { Some(create_file_menu()) } else if x < 92 { Some(create_edit_menu()) } else if x < 145 { Some(create_view_menu()) } else { None };
-                            if let Some(m) = menu { popup(hwnd, m); }
+                            let menu = if x < 48 {
+                                Some((6, file_menu_items()))
+                            } else if x < 92 {
+                                Some((50, edit_menu_items()))
+                            } else if x < 145 {
+                                Some((94, view_menu_items()))
+                            } else {
+                                None
+                            };
+                            if let Some((ax, items)) = menu {
+                                show_dark_menu(hwnd, ax, TITLE_H + TOOL_H - 2, items);
+                            }
                         }
                         _ => {}
                     }
@@ -1338,9 +1566,8 @@ mod win32 {
                 if wp as u32 == VK_F4 { request_exit(hwnd); 0 } else { DefWindowProcW(hwnd, msg, wp, lp) }
             }
             WM_CLOSE => {
-                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing(_))) {
-                    return 0;
-                }
+                if matches!(APP.as_ref().map(|a| a.win_anim), Some(WinAnim::Closing { .. })) { return 0; }
+                close_dark_menu();
                 snapshot_active();
                 let dirty_indices: Vec<usize> = APP.as_ref().map(|a| a.tabs.iter().enumerate().filter(|(_, d)| d.dirty).map(|(i, _)| i).collect()).unwrap_or_default();
                 for i in dirty_indices {
@@ -1353,11 +1580,14 @@ mod win32 {
                         return 0;
                     }
                 }
-                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Closing(255); }
+                let mut origin = RECT::default();
+                GetWindowRect(hwnd, &mut origin);
+                if let Some(a) = APP.as_mut() { a.win_anim = WinAnim::Closing { step: 0, origin }; }
                 start_anim_timer(hwnd);
                 0
             }
             WM_DESTROY => {
+                close_dark_menu();
                 if let Some(mut a) = APP.take() {
                     if a.anim_timer_active { KillTimer(hwnd, TIMER_ANIM); }
                     if !a.editor.is_null() && a.old_edit_proc != 0 {
@@ -1379,6 +1609,7 @@ mod win32 {
 
     unsafe fn handle_shortcut(hwnd: HWND, key: u32, lp: LPARAM) -> bool {
         if key as i32 == VK_ESCAPE {
+            close_dark_menu();
             if let Some(a) = APP.as_mut() { a.pressed = None; }
             ReleaseCapture();
             return true;
@@ -1386,18 +1617,15 @@ mod win32 {
         let ctrl = ((GetKeyState(0x11) as u16) & 0x8000) != 0;
         let shift = ((GetKeyState(0x10) as u16) & 0x8000) != 0;
         let repeat = (lp & 0x4000_0000) != 0;
-        if key == VK_F5 && !repeat {
-            insert_time_date(a_editor());
-            return true;
-        }
+        if key == VK_F5 && !repeat { insert_time_date(a_editor()); return true; }
         if !ctrl || repeat { return false; }
         match key {
-            0x4E => { PostMessageW(hwnd, WM_COMMAND, 1001, 0); true } // Ctrl+N
-            0x4F => { PostMessageW(hwnd, WM_COMMAND, 1004, 0); true } // Ctrl+O
-            0x53 if shift => { PostMessageW(hwnd, WM_COMMAND, 1007, 0); true } // Ctrl+Shift+S
-            0x53 => { PostMessageW(hwnd, WM_COMMAND, 1006, 0); true } // Ctrl+S
-            0x57 if shift => { request_exit(hwnd); true } // Ctrl+Shift+W
-            0x57 => { PostMessageW(hwnd, WM_COMMAND, 1011, 0); true } // Ctrl+W
+            0x4E => { PostMessageW(hwnd, WM_COMMAND, 1001, 0); true }
+            0x4F => { PostMessageW(hwnd, WM_COMMAND, 1004, 0); true }
+            0x53 if shift => { PostMessageW(hwnd, WM_COMMAND, 1007, 0); true }
+            0x53 => { PostMessageW(hwnd, WM_COMMAND, 1006, 0); true }
+            0x57 if shift => { request_exit(hwnd); true }
+            0x57 => { PostMessageW(hwnd, WM_COMMAND, 1011, 0); true }
             VK_OEM_PLUS | VK_ADD => { PostMessageW(hwnd, WM_COMMAND, 1205, 0); true }
             VK_OEM_MINUS | VK_SUBTRACT => { PostMessageW(hwnd, WM_COMMAND, 1206, 0); true }
             VK_0 | VK_NUMPAD0 => { PostMessageW(hwnd, WM_COMMAND, 1207, 0); true }
@@ -1423,16 +1651,12 @@ mod win32 {
         };
         match msg {
             WM_SETCURSOR => {
-                // Stay arrow when re-entering until user clicks text (or is actively typing)
                 let armed = APP.as_ref().map(|a| a.cursor_armed).unwrap_or(false);
                 SetCursor(LoadCursorW(null_mut(), if armed { IDC_IBEAM } else { IDC_ARROW }));
                 1
             }
             WM_MOUSELEAVE => {
-                if let Some(a) = APP.as_mut() {
-                    a.cursor_armed = false;
-                    a.tracking_leave = false;
-                }
+                if let Some(a) = APP.as_mut() { a.cursor_armed = false; a.tracking_leave = false; }
                 SetCursor(LoadCursorW(null_mut(), IDC_ARROW));
                 0
             }
@@ -1455,8 +1679,7 @@ mod win32 {
                     a.tab_wheel_remainder = rem;
                     if n != 0 {
                         let step = if msg == WM_MOUSEHWHEEL { n } else { -n };
-                        a.scroll = if step >= 0 { a.scroll.saturating_add(step as usize) } else { a.scroll.saturating_sub((-step) as usize) };
-                        invalidate_chrome(parent);
+                        scroll_tabs_by(parent, step);
                     }
                     0
                 } else {
@@ -1468,6 +1691,7 @@ mod win32 {
                 }
             }
             WM_LBUTTONDOWN => {
+                close_dark_menu();
                 let x = (lp as u16 as i16) as i32;
                 let y = ((lp >> 16) as u16 as i16) as i32;
                 if x >= r.right - 15 && max_scroll > 0 {
@@ -1485,7 +1709,6 @@ mod win32 {
                     }
                     0
                 } else {
-                    // Clicking inside text arms the I-beam cursor
                     if let Some(a) = APP.as_mut() { a.cursor_armed = true; }
                     SetCursor(LoadCursorW(null_mut(), IDC_IBEAM));
                     CallWindowProcW(old, hwnd, msg, wp, lp)
@@ -1494,12 +1717,7 @@ mod win32 {
             WM_MOUSEMOVE => {
                 if let Some(a) = APP.as_mut() {
                     if !a.tracking_leave {
-                        let mut tme = TRACKMOUSEEVENT {
-                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                            dwFlags: TME_LEAVE,
-                            hwndTrack: hwnd,
-                            dwHoverTime: 0,
-                        };
+                        let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                         TrackMouseEvent(&mut tme);
                         a.tracking_leave = true;
                     }
@@ -1539,7 +1757,6 @@ mod win32 {
             }
             WM_KEYDOWN => {
                 if handle_shortcut(parent, wp as u32, lp) { return 0; }
-                // Typing arms the I-beam cursor
                 if let Some(a) = APP.as_mut() { a.cursor_armed = true; }
                 let result = CallWindowProcW(old, hwnd, msg, wp, lp);
                 invalidate_status(parent);
@@ -1568,6 +1785,20 @@ mod win32 {
                 lpszMenuName: null(),
                 lpszClassName: class.as_ptr(),
             };
+            let menu_class = wide("CustomNotepadDarkMenu");
+            let mwc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(menu_wndproc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: inst,
+                hIcon: null_mut(),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: menu_class.as_ptr(),
+            };
+            RegisterClassW(&mwc);
             if RegisterClassW(&wc) == 0 {
                 let e = GetLastError();
                 let message = wide(&format!("Could not register the application window (Win32 error {e})."));
@@ -1600,6 +1831,7 @@ mod win32 {
                 win_anim: WinAnim::None,
                 closing_tab_anim: None,
                 anim_timer_active: false,
+                saved_normal_rect: RECT { left: 100, top: 100, right: 1380, bottom: 860 },
             });
             SetLastError(0);
             let mut hwnd = CreateWindowExW(
